@@ -15,6 +15,7 @@
         "clean": "rm -rf dist"
     },
     "dependencies": {
+        "@srouter/constants": "workspace:*",
         "@srouter/pricing": "workspace:*",
         "@srouter/types": "workspace:*"
     },
