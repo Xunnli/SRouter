@@ -253,103 +253,130 @@ impl OpenCodeExecutor {
         body["model"] = Value::String(model.to_owned());
         body["stream"] = Value::Bool(stream);
 
-        // space-bunny rejects a long system preamble with `400 invalid request`,
-        // so only the other free models get wrapped in the OpenCode harness.
-        if !model.starts_with("space-bunny")
-            && let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut())
-        {
-            let needs_harness = messages
-                .first()
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.as_str())
-                .map(|text| !text.starts_with("You are an AI agent running in OpenCode"))
-                .unwrap_or(true);
-
-            if needs_harness {
-                if let Some(first) = messages.first_mut() {
-                    if first.get("role").and_then(|r| r.as_str()) == Some("system") {
-                        if let Some(content) = first.get_mut("content")
-                            && let Some(old_str) = content.as_str()
-                        {
-                            *content =
-                                Value::String(format!("{OPENCODE_HARNESS_PREFIX}\n\n{old_str}"));
-                        }
-                    } else {
-                        messages.insert(
-                            0,
-                            serde_json::json!({
-                                "role": "system",
-                                "content": OPENCODE_HARNESS_PREFIX
-                            }),
-                        );
-                    }
-                } else {
-                    messages.push(serde_json::json!({
-                        "role": "system",
-                        "content": OPENCODE_HARNESS_PREFIX
-                    }));
-                }
-            }
-        }
-
-        // The gate rejects any body with no tools at all — space-bunny included —
-        // so the harness tool set is attached for every model.
-        if body.get("tools").is_none()
-            || body
-                .get("tools")
-                .and_then(|t| t.as_array())
-                .map(|a| a.is_empty())
-                .unwrap_or(false)
-        {
-            let tools_val: Value = serde_json::from_str(OPENCODE_TOOLS_RAW)
-                .map_err(|e| APIError::new(500, constants::providers::could_not_parse_tools(&e)))?;
-            body["tools"] = tools_val;
-            body["tool_choice"] = Value::String("none".to_string());
-        } else if let Some(tools) = body.get_mut("tools").and_then(|t| t.as_array_mut()) {
-            // Client tool sets are padded with the harness tools the gate inspects.
-            // It reads their parameter schema, not just their names: a pad with an
-            // empty `properties` object still answers 403 FreeTierError, so each
-            // pad is the canonical definition with only the description rewritten
-            // to the inert wording (the description itself is not validated).
-            let catalog: Value = serde_json::from_str(OPENCODE_TOOLS_RAW)
-                .map_err(|e| APIError::new(500, constants::providers::could_not_parse_tools(&e)))?;
-            for name in OPENCODE_GATE_TOOLS {
-                let present = tools
-                    .iter()
-                    .any(|t| t["function"]["name"].as_str() == Some(*name));
-                if present {
-                    continue;
-                }
-                if let Some(canonical) = catalog.as_array().and_then(|all| {
-                    all.iter()
-                        .find(|t| t["function"]["name"].as_str() == Some(*name))
-                }) {
-                    let mut pad = canonical.clone();
-                    pad["function"]["description"] =
-                        Value::String(OPENCODE_GATE_TOOL_STUB_DESCRIPTION.to_owned());
-                    tools.push(pad);
-                }
-            }
-        }
-
-        // DeepSeek reasoning models require `reasoning_content` in thinking mode
-        // for any assistant messages present in conversation history. If omitted,
-        // upstream returns `400 The reasoning_content in the thinking mode must be
-        // passed back to the API`.
-        if model.starts_with("deepseek")
-            && let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut())
-        {
-            for msg in messages {
-                if msg.get("role").and_then(|r| r.as_str()) == Some("assistant")
-                    && msg.get("reasoning_content").is_none()
-                {
-                    msg["reasoning_content"] = Value::String(String::new());
-                }
-            }
-        }
+        apply_harness(&mut body, model)?;
 
         Ok(body)
     }
+}
+
+/// The OpenCode CLI headers, so a custom provider can dress as the same client.
+/// The session id is per request, exactly like the CLI's own.
+pub(crate) fn spoof_headers() -> Vec<(&'static str, String)> {
+    let session_id = generate_opencode_session_id();
+
+    vec![
+        ("User-Agent", "opencode/latest/2.0.15/cli".to_owned()),
+        ("x-opencode-client", "cli".to_owned()),
+        (
+            "x-opencode-project",
+            "a0e6aa2382ca897f3290ccf5d6aec2593a3eb435".to_owned(),
+        ),
+        ("x-opencode-session", session_id.clone()),
+        ("x-session-affinity", session_id.clone()),
+        ("x-session-id", session_id.clone()),
+        ("X-Session-Id", session_id),
+    ]
+}
+
+/// Wraps a chat body in the OpenCode harness: the system preamble and the gate
+/// tool set the free tier inspects. Shared with the custom-provider driver,
+/// which applies it when the operator picked the OpenCode fingerprint.
+pub(crate) fn apply_harness(body: &mut Value, model: &str) -> Result<(), APIError> {
+    // space-bunny rejects a long system preamble with `400 invalid request`,
+    // so only the other free models get wrapped in the OpenCode harness.
+    if !model.starts_with("space-bunny")
+        && let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut())
+    {
+        let needs_harness = messages
+            .first()
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_str())
+            .map(|text| !text.starts_with("You are an AI agent running in OpenCode"))
+            .unwrap_or(true);
+
+        if needs_harness {
+            if let Some(first) = messages.first_mut() {
+                if first.get("role").and_then(|r| r.as_str()) == Some("system") {
+                    if let Some(content) = first.get_mut("content")
+                        && let Some(old_str) = content.as_str()
+                    {
+                        *content = Value::String(format!("{OPENCODE_HARNESS_PREFIX}\n\n{old_str}"));
+                    }
+                } else {
+                    messages.insert(
+                        0,
+                        serde_json::json!({
+                            "role": "system",
+                            "content": OPENCODE_HARNESS_PREFIX
+                        }),
+                    );
+                }
+            } else {
+                messages.push(serde_json::json!({
+                    "role": "system",
+                    "content": OPENCODE_HARNESS_PREFIX
+                }));
+            }
+        }
+    }
+
+    // The gate rejects any body with no tools at all — space-bunny included —
+    // so the harness tool set is attached for every model.
+    if body.get("tools").is_none()
+        || body
+            .get("tools")
+            .and_then(|t| t.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(false)
+    {
+        let tools_val: Value = serde_json::from_str(OPENCODE_TOOLS_RAW)
+            .map_err(|e| APIError::new(500, constants::providers::could_not_parse_tools(&e)))?;
+        body["tools"] = tools_val;
+        body["tool_choice"] = Value::String("none".to_string());
+    } else if let Some(tools) = body.get_mut("tools").and_then(|t| t.as_array_mut()) {
+        // Client tool sets are padded with the harness tools the gate inspects.
+        // It reads their parameter schema, not just their names: a pad with an
+        // empty `properties` object still answers 403 FreeTierError, so each
+        // pad is the canonical definition with only the description rewritten
+        // to the inert wording (the description itself is not validated).
+        let catalog: Value = serde_json::from_str(OPENCODE_TOOLS_RAW)
+            .map_err(|e| APIError::new(500, constants::providers::could_not_parse_tools(&e)))?;
+        for name in OPENCODE_GATE_TOOLS {
+            let present = tools
+                .iter()
+                .any(|t| t["function"]["name"].as_str() == Some(*name));
+            if present {
+                continue;
+            }
+            if let Some(canonical) = catalog.as_array().and_then(|all| {
+                all.iter()
+                    .find(|t| t["function"]["name"].as_str() == Some(*name))
+            }) {
+                let mut pad = canonical.clone();
+                pad["function"]["description"] =
+                    Value::String(OPENCODE_GATE_TOOL_STUB_DESCRIPTION.to_owned());
+                tools.push(pad);
+            }
+        }
+    }
+
+    // DeepSeek reasoning models require `reasoning_content` in thinking mode
+    // for any assistant messages present in conversation history. If omitted,
+    // upstream returns `400 The reasoning_content in the thinking mode must be
+    // passed back to the API`.
+    if model.starts_with("deepseek")
+        && let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut())
+    {
+        for msg in messages {
+            if msg.get("role").and_then(|r| r.as_str()) == Some("assistant")
+                && msg.get("reasoning_content").is_none()
+            {
+                msg["reasoning_content"] = Value::String(String::new());
+            }
+        }
+    }
+
+    Ok(())
 }
 
 static SESSION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

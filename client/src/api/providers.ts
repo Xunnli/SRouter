@@ -54,6 +54,8 @@ export function patchProvider(
     protocol?: string
     base_url?: string
     api_key?: string
+    /** A client fingerprint to dress as; an empty string clears it. */
+    spoof?: string
   }
 ) {
   return request<ProviderEntry>(
@@ -233,7 +235,9 @@ export function pollOAuthSession(providerID: string, state: string) {
 
 /** `POST /v1/providers/verify`. Probes an unsaved endpoint without storing it. */
 export function verifyCustomProvider(
-  body: Pick<AddCustomProviderInput, "protocol" | "base_url" | "api_key">
+  body: Pick<AddCustomProviderInput, "protocol" | "base_url" | "api_key"> & {
+    spoof?: string
+  }
 ) {
   return request<VerifyResponse>("/v1/providers/verify", {
     method: "POST",
@@ -248,6 +252,7 @@ export function addCustomProvider(body: {
   protocol: string
   base_url: string
   api_key?: string
+  spoof?: string
 }) {
   return request<ProviderEntry>("/v1/providers", {
     method: "POST",

@@ -81,6 +81,43 @@ const PROTOCOLS = [
   },
 ] satisfies { value: ProviderProtocol; label: ReactNode }[]
 
+/**
+ * The client fingerprints the gateway can dress a custom provider as. The
+ * transport stays the chosen protocol; only the headers and body shaping change,
+ * so an upstream that gates on the official client sees one. `none` sends the
+ * plain request.
+ */
+const SPOOFS = [
+  {
+    value: "",
+    label: (
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 text-xs font-medium">None</span>
+      </div>
+    ),
+    description: "Plain request, no client fingerprint.",
+  },
+  {
+    value: "codex",
+    label: (
+      <div className="flex items-start gap-2.5">
+        <ProtocolMark asset="openai" name="Codex" brandColor="#10A37F" />
+        <span className="mt-0.5 text-xs font-medium">Codex CLI</span>
+      </div>
+    ),
+    description: "Codex originator and user-agent headers.",
+  },
+  {
+    value: "opencode",
+    label: (
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 text-xs font-medium">OpenCode CLI</span>
+      </div>
+    ),
+    description: "OpenCode headers plus the harness prompt and gate tools.",
+  },
+] satisfies { value: string; label: ReactNode; description: string }[]
+
 type CustomProviderFormPanelProps = {
   form: ReturnType<typeof useCustomProviderForm>
   probe: ReturnType<typeof useProviderProbe>
@@ -109,6 +146,10 @@ export default function CustomProviderFormPanel({
   function handleProtocolChange(value: string) {
     const protocol = PROTOCOLS.find((option) => option.value === value)
     if (protocol) form.updateForm({ protocol: protocol.value })
+  }
+
+  function handleSpoofChange(value: string) {
+    form.updateForm({ spoof: value })
   }
 
   // ActionButton reports success whenever onAction resolves, so an invalid
@@ -189,6 +230,20 @@ export default function CustomProviderFormPanel({
           value={form.values.protocol}
           onValueChange={handleProtocolChange}
           options={PROTOCOLS}
+        />
+      </fieldset>
+
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="text-xs font-medium text-foreground">
+          Client fingerprint (optional)
+        </legend>
+        <RadioCards
+          aria-label="Client fingerprint"
+          name="custom-provider-spoof"
+          layout="grid"
+          value={form.values.spoof}
+          onValueChange={handleSpoofChange}
+          options={SPOOFS}
         />
       </fieldset>
 

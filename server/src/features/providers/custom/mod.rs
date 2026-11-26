@@ -21,7 +21,7 @@ pub use crate::infrastructure::database::providers::{
     CustomProviderRow, NewCustomProvider, create_custom_provider, delete_custom_provider,
     find_custom_provider, list_custom_providers,
 };
-pub use executor::{CustomProvider, ProviderShape, adapter, adapter_from_row};
+pub use executor::{ClientSpoof, CustomProvider, ProviderShape, adapter, adapter_from_row};
 pub use registry::{
     refresh_custom_provider, register_custom_providers, unregister_custom_provider,
 };

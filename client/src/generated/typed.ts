@@ -455,6 +455,8 @@ export type ProviderConnectionView = {
 	protocol: string,
 	base_url: string | null,
 	enabled: boolean,
+	/**  The client fingerprint the driver dresses as, when one was chosen. */
+	spoof?: string | null,
 	created_at: number,
 	/**
 	 *  The account check verdict: `active` while the stored token has not

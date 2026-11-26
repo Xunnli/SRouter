@@ -14,6 +14,7 @@ const INITIAL_FORM: CustomProviderForm = {
   protocol: "openai",
   base_url: "",
   api_key: "",
+  spoof: "",
 }
 
 type UseCustomProviderFormOptions = {
@@ -34,11 +35,17 @@ export default function useCustomProviderForm({
     protocol: values.protocol,
     base_url: values.base_url.trim(),
     api_key: values.api_key.trim(),
+    spoof: values.spoof || undefined,
   }
 
   function updateForm(next: Partial<CustomProviderForm>) {
     setValues((current) => ({ ...current, ...next }))
-    if ("protocol" in next || "base_url" in next || "api_key" in next) {
+    if (
+      "protocol" in next ||
+      "base_url" in next ||
+      "api_key" in next ||
+      "spoof" in next
+    ) {
       onCredentialsChange()
     }
   }

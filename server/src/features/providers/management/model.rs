@@ -205,6 +205,10 @@ pub struct ProviderConnectionView {
     pub protocol: String,
     pub base_url: Option<String>,
     pub enabled: bool,
+    /// The client fingerprint the driver dresses as, when one was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub spoof: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
     /// The account check verdict: `active` while the stored token has not
@@ -230,6 +234,7 @@ impl From<&ProviderConnection> for ProviderConnectionView {
             protocol: connection.protocol.clone(),
             base_url: connection.base_url.clone(),
             enabled: connection.enabled,
+            spoof: connection.spoof.clone(),
             created_at: connection.created_at,
             health: UNSTATED,
             duplicate_of: None,

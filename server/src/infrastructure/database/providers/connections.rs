@@ -25,6 +25,8 @@ pub struct ProviderConnection {
     pub protocol: String,
     pub base_url: Option<String>,
     pub enabled: bool,
+    /// The client fingerprint the driver dresses as, from `meta.spoof`.
+    pub spoof: Option<String>,
     pub created_at: i64,
 }
 
@@ -74,9 +76,10 @@ pub async fn list_connections(database: &AppDatabase) -> Result<Vec<ProviderConn
 
     let mut connections = Vec::with_capacity(rows.len());
     for row in &rows {
+        let meta = optional_text(row, "meta")?;
         // Seed rows describe drivers, not connections, and would otherwise be
         // counted as a live provider.
-        if is_seed_row(optional_text(row, "meta")?.as_deref()) {
+        if is_seed_row(meta.as_deref()) {
             continue;
         }
 
@@ -89,6 +92,7 @@ pub async fn list_connections(database: &AppDatabase) -> Result<Vec<ProviderConn
             protocol: text(row, "protocol")?,
             base_url: optional_text(row, "base_url")?,
             enabled: integer(row, "enabled")? != 0,
+            spoof: spoof_of(meta.as_deref()),
             created_at: integer(row, "created_at")?,
         });
     }
@@ -754,4 +758,14 @@ fn is_seed_row(meta: Option<&str>) -> bool {
         .and_then(|data| data.get("__seed__"))
         .and_then(Value::as_str)
         == Some("true")
+}
+
+/// Reads `meta.spoof`, the client fingerprint a custom provider dresses as.
+fn spoof_of(meta: Option<&str>) -> Option<String> {
+    let parsed = serde_json::from_str::<Value>(meta?).ok()?;
+
+    parsed
+        .get("spoof")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
