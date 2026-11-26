@@ -256,6 +256,115 @@ async fn patches_a_custom_provider_connection_field() {
 }
 
 #[tokio::test]
+async fn stores_the_chosen_client_spoof_on_the_connection() {
+    let database = TestDatabase::new().unwrap();
+    let app = app(&database).await;
+
+    let created = app
+        .clone()
+        .oneshot(admin_request(
+            "POST",
+            "/v1/providers",
+            serde_json::json!({
+                "name": "Spoofed",
+                "category": "custom_provider",
+                "protocol": "openai",
+                "base_url": PUBLIC_BASE_URL,
+                "api_key": "sk-test",
+                "spoof": "codex"
+            }),
+        ))
+        .await
+        .unwrap();
+    let id = json(created).await["id"].as_str().unwrap().to_owned();
+
+    let detail = app
+        .oneshot(with_loopback_client(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/providers/{id}"))
+                .header("cookie", format!("srouter_admin_session={SESSION_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let detail = json(detail).await;
+    assert_eq!(detail["connections"][0]["spoof"], "codex");
+}
+
+#[tokio::test]
+async fn an_unknown_spoof_is_rejected() {
+    let database = TestDatabase::new().unwrap();
+    let app = app(&database).await;
+
+    let response = app
+        .oneshot(admin_request(
+            "POST",
+            "/v1/providers",
+            serde_json::json!({
+                "name": "Spoofed",
+                "category": "custom_provider",
+                "protocol": "openai",
+                "base_url": PUBLIC_BASE_URL,
+                "api_key": "sk-test",
+                "spoof": "curl"
+            }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_patch_sets_and_then_clears_the_spoof() {
+    let database = TestDatabase::new().unwrap();
+    let app = app(&database).await;
+
+    let created = app
+        .clone()
+        .oneshot(admin_request(
+            "POST",
+            "/v1/providers",
+            serde_json::json!({
+                "name": "Spoofed",
+                "category": "custom_provider",
+                "protocol": "openai",
+                "base_url": PUBLIC_BASE_URL,
+                "api_key": "sk-test"
+            }),
+        ))
+        .await
+        .unwrap();
+    let id = json(created).await["id"].as_str().unwrap().to_owned();
+
+    let patched = app
+        .clone()
+        .oneshot(admin_request(
+            "PATCH",
+            &format!("/v1/providers/{id}"),
+            serde_json::json!({ "spoof": "opencode" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), StatusCode::OK);
+    assert_eq!(json(patched).await["connections"][0]["spoof"], "opencode");
+
+    // An explicit empty string clears the fingerprint again.
+    let cleared = app
+        .oneshot(admin_request(
+            "PATCH",
+            &format!("/v1/providers/{id}"),
+            serde_json::json!({ "spoof": "" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(cleared.status(), StatusCode::OK);
+    assert!(json(cleared).await["connections"][0]["spoof"].is_null());
+}
+
+#[tokio::test]
 async fn an_empty_patch_is_rejected() {
     let database = TestDatabase::new().unwrap();
     let app = app(&database).await;

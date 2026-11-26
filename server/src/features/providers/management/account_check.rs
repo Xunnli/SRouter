@@ -90,6 +90,7 @@ mod tests {
             protocol: "openai".to_owned(),
             base_url: None,
             enabled: true,
+            spoof: None,
             created_at: NOW,
         }
     }

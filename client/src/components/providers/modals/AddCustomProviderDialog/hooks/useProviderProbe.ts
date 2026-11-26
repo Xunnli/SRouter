@@ -11,7 +11,7 @@ type ProbeStatus = "idle" | "checking" | "verified"
 type ProbeCredentials = Pick<
   AddCustomProviderInput,
   "protocol" | "base_url" | "api_key"
->
+> & { spoof?: string }
 
 export default function useProviderProbe() {
   const [status, setStatus] = useState<ProbeStatus>("idle")

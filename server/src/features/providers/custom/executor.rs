@@ -52,11 +52,32 @@ impl ProviderShape {
     }
 }
 
+/// The client a custom provider dresses its requests as. The transport stays the
+/// chosen protocol; only the headers and the body shaping change, so an upstream
+/// that gates on the official client sees one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientSpoof {
+    None,
+    Codex,
+    OpenCode,
+}
+
+impl ClientSpoof {
+    pub fn parse(spoof: Option<&str>) -> Self {
+        match spoof.map(str::trim).map(str::to_lowercase).as_deref() {
+            Some("codex") => Self::Codex,
+            Some("opencode") => Self::OpenCode,
+            _ => Self::None,
+        }
+    }
+}
+
 /// A user-registered provider, built from one `providers` row.
 #[derive(Clone)]
 pub struct CustomProvider {
     row: CustomProviderRow,
     shape: ProviderShape,
+    spoof: ClientSpoof,
     database: Option<AppDatabase>,
     client: UpstreamClient,
     catalog: SharedCatalog,
@@ -67,10 +88,12 @@ pub struct CustomProvider {
 impl CustomProvider {
     pub fn new(row: CustomProviderRow, database: Option<AppDatabase>) -> Result<Self, APIError> {
         let shape = ProviderShape::parse(&row.protocol);
+        let spoof = ClientSpoof::parse(row.spoof.as_deref());
 
         Ok(Self {
             row,
             shape,
+            spoof,
             database,
             client: UpstreamClient::new()?,
             catalog: crate::features::providers::custom::catalog::CustomCatalog::shared_empty(),
@@ -161,22 +184,32 @@ impl CustomProvider {
         Ok(body)
     }
 
-    /// The request body for either protocol family.
+    /// The request body for either protocol family, dressed as the spoofed
+    /// client when one was chosen.
     fn request_body(
         &self,
         model: &str,
         request: &ChatCompletionRequest,
         stream: bool,
     ) -> Result<Value, APIError> {
-        match self.shape {
-            ProviderShape::OpenAI => self.openai_body(model, request, stream),
-            ProviderShape::Anthropic => Ok(anthropic_body(request, model, stream)),
+        let mut body = match self.shape {
+            ProviderShape::OpenAI => self.openai_body(model, request, stream)?,
+            ProviderShape::Anthropic => anthropic_body(request, model, stream),
+        };
+
+        // The OpenCode harness is an OpenAI chat-completions shape, so it only
+        // applies to that transport.
+        if self.spoof == ClientSpoof::OpenCode && self.shape == ProviderShape::OpenAI {
+            crate::features::providers::opencode::executor::apply_harness(&mut body, model)?;
         }
+
+        Ok(body)
     }
 
     /// Signs one upstream request builder: `Authorization: Bearer` for OpenAI
     /// and the Anthropic header set (plus the CLI fingerprint) for Anthropic,
-    /// then any operator-supplied custom headers on top.
+    /// then the spoofed client's headers, then any operator-supplied custom
+    /// headers on top.
     fn sign(
         &self,
         builder: reqwest::RequestBuilder,
@@ -204,6 +237,27 @@ impl CustomProvider {
                 }
             }
         }
+
+        builder = match self.spoof {
+            ClientSpoof::None => builder,
+            ClientSpoof::Codex => builder
+                .header(
+                    "originator",
+                    crate::features::providers::codex::types::CODEX_ORIGINATOR,
+                )
+                .header(
+                    "user-agent",
+                    crate::features::providers::codex::types::CODEX_USER_AGENT,
+                ),
+            ClientSpoof::OpenCode => {
+                let mut builder = builder;
+                for (name, value) in crate::features::providers::opencode::executor::spoof_headers()
+                {
+                    builder = builder.header(name, value);
+                }
+                builder
+            }
+        };
 
         for (name, value) in &credentials.custom_headers {
             builder = builder.header(name, value);
@@ -530,4 +584,133 @@ pub fn adapter(
     database: Option<AppDatabase>,
 ) -> Result<ProviderAdapter, APIError> {
     adapter_from_row(row, database)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClientSpoof, CustomProvider, CustomProviderRow, ProviderShape};
+    use crate::infrastructure::database::providers::CustomCredentials;
+    use crate::protocol::model::ChatCompletionRequest;
+    use serde_json::json;
+
+    fn row(protocol: &str, spoof: Option<&str>) -> CustomProviderRow {
+        CustomProviderRow {
+            id: "custom-uuid".to_owned(),
+            name: "Spoofed".to_owned(),
+            prefix: Some("sp".to_owned()),
+            category: "custom_provider".to_owned(),
+            protocol: protocol.to_owned(),
+            base_url: "https://example.test/v1".to_owned(),
+            enabled: true,
+            spoof: spoof.map(str::to_owned),
+        }
+    }
+
+    fn request() -> ChatCompletionRequest {
+        serde_json::from_value(json!({
+            "model": "sp-model",
+            "messages": [{ "role": "user", "content": "Say ok" }]
+        }))
+        .expect("request must deserialize")
+    }
+
+    /// The signed headers, read off the built request so nothing is sent.
+    fn signed_headers(spoof: Option<&str>) -> reqwest::header::HeaderMap {
+        let provider = CustomProvider::new(row("openai", spoof), None).expect("custom provider");
+        provider
+            .sign(
+                provider.client.raw().get("https://example.test/v1/models"),
+                &CustomCredentials::default(),
+            )
+            .build()
+            .expect("request must build")
+            .headers()
+            .clone()
+    }
+
+    fn header<'a>(headers: &'a reqwest::header::HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    #[test]
+    fn an_absent_spoof_signs_no_client_fingerprint() {
+        let headers = signed_headers(None);
+
+        assert!(header(&headers, "originator").is_none());
+        assert!(header(&headers, "x-opencode-client").is_none());
+        assert!(header(&headers, "user-agent").is_none());
+    }
+
+    #[test]
+    fn the_codex_spoof_signs_as_the_codex_cli() {
+        let headers = signed_headers(Some("codex"));
+
+        assert_eq!(
+            header(&headers, "originator"),
+            Some(crate::features::providers::codex::types::CODEX_ORIGINATOR)
+        );
+        assert_eq!(
+            header(&headers, "user-agent"),
+            Some(crate::features::providers::codex::types::CODEX_USER_AGENT)
+        );
+        assert!(header(&headers, "x-opencode-client").is_none());
+    }
+
+    #[test]
+    fn the_opencode_spoof_signs_as_the_opencode_cli() {
+        let headers = signed_headers(Some("opencode"));
+
+        assert_eq!(
+            header(&headers, "user-agent"),
+            Some("opencode/latest/2.0.15/cli")
+        );
+        assert_eq!(header(&headers, "x-opencode-client"), Some("cli"));
+        assert!(header(&headers, "originator").is_none());
+        // The CLI sends the same per-request session id under every name.
+        let session = header(&headers, "x-opencode-session").expect("a session id");
+        assert!(session.starts_with("ses_"));
+        assert_eq!(header(&headers, "x-session-affinity"), Some(session));
+        assert_eq!(header(&headers, "x-session-id"), Some(session));
+        assert_eq!(header(&headers, "X-Session-Id"), Some(session));
+    }
+
+    #[test]
+    fn the_opencode_spoof_wraps_an_openai_body_in_the_harness() {
+        let provider =
+            CustomProvider::new(row("openai", Some("opencode")), None).expect("provider");
+        let body = provider
+            .request_body("sp-model", &request(), false)
+            .expect("body");
+
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["role"], "system");
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .expect("a system preamble")
+                .starts_with("You are an AI agent running in OpenCode")
+        );
+        let tools = body["tools"].as_array().expect("the gate tool set");
+        assert!(
+            tools.iter().any(|tool| tool["function"]["name"] == "read")
+                && tools.iter().any(|tool| tool["function"]["name"] == "shell"),
+            "the gate tools the free tier inspects must be present"
+        );
+    }
+
+    #[test]
+    fn the_opencode_spoof_leaves_an_anthropic_body_alone() {
+        let provider =
+            CustomProvider::new(row("anthropic", Some("opencode")), None).expect("provider");
+        assert_eq!(provider.shape, ProviderShape::Anthropic);
+        let body = provider
+            .request_body("sp-model", &request(), false)
+            .expect("body");
+
+        // The harness is an OpenAI chat-completions shape, so the Anthropic
+        // body keeps its own `system`/`messages` layout untouched.
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert!(body.get("tools").is_none());
+        assert!(provider.spoof == ClientSpoof::OpenCode);
+    }
 }

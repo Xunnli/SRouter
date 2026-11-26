@@ -45,6 +45,7 @@ struct ProviderPayload {
     base_url: Option<String>,
     api_key: Option<String>,
     custom_headers: Vec<(String, String)>,
+    spoof: Option<String>,
 }
 
 /// `POST /v1/providers` — registers a custom provider and returns its entry.
@@ -96,8 +97,15 @@ pub async fn add_provider(
         ));
     }
 
+    let spoof = parse_spoof(payload.spoof.as_deref())?;
+
     // If an explicit ID points to an existing custom provider, this is adding a sub-connection / additional account.
-    if let Some(explicit) = payload.id.as_deref().map(sanitize_id).filter(|s| !s.is_empty()) {
+    if let Some(explicit) = payload
+        .id
+        .as_deref()
+        .map(sanitize_id)
+        .filter(|s| !s.is_empty())
+    {
         if let Ok(Some(parent)) = find_custom_provider(database, &explicit).await {
             let conn_id = Uuid::new_v4().to_string();
             crate::infrastructure::database::providers::add_custom_provider_connection(
@@ -149,6 +157,7 @@ pub async fn add_provider(
             base_url: base_url.clone(),
             api_key,
             custom_headers: payload.custom_headers,
+            spoof,
         },
     )
     .await?;
@@ -213,6 +222,7 @@ pub async fn verify_provider(
             protocol,
             base_url.as_deref(),
             payload.api_key.as_deref(),
+            payload.spoof.as_deref(),
         )
         .await,
     ))
@@ -249,6 +259,7 @@ pub async fn verify_connection(
         &row.protocol,
         Some(&row.base_url),
         credentials.api_key.as_deref(),
+        row.spoof.as_deref(),
     )
     .await;
     response.connection_id = Some(row.id.clone());
@@ -291,11 +302,14 @@ impl VerifyResponse {
 
 /// Probes `GET {base_url}/models` with the given credential. Redirects are not
 /// followed, so a probe cannot be bounced to another host after the guard ran.
+/// The spoofed client's headers ride along, so a probe tests the same request
+/// shape the gateway will send.
 async fn probe(
     state: &AppState,
     protocol: &str,
     base_url: Option<&str>,
     api_key: Option<&str>,
+    spoof: Option<&str>,
 ) -> VerifyResponse {
     let base = match base_url {
         Some(base) => base.trim_end_matches('/').to_owned(),
@@ -325,6 +339,26 @@ async fn probe(
         }
     } else if let Some(api_key) = api_key {
         builder = builder.header("authorization", format!("Bearer {api_key}"));
+    }
+
+    match spoof.map(str::trim).map(str::to_lowercase).as_deref() {
+        Some("codex") => {
+            builder = builder
+                .header(
+                    "originator",
+                    crate::features::providers::codex::types::CODEX_ORIGINATOR,
+                )
+                .header(
+                    "user-agent",
+                    crate::features::providers::codex::types::CODEX_USER_AGENT,
+                );
+        }
+        Some("opencode") => {
+            for (name, value) in crate::features::providers::opencode::executor::spoof_headers() {
+                builder = builder.header(name, value);
+            }
+        }
+        _ => {}
     }
 
     let _ = state;
@@ -409,6 +443,7 @@ fn parse_payload(body: &[u8]) -> Result<ProviderPayload, APIError> {
         base_url: text("base_url"),
         api_key: text("api_key"),
         custom_headers,
+        spoof: text("spoof"),
     })
 }
 
@@ -424,6 +459,22 @@ fn is_provider_protocol(protocol: &str) -> bool {
         protocol.trim().to_lowercase().as_str(),
         "openai" | "anthropic" | "custom"
     )
+}
+
+/// The client fingerprints a custom provider can dress as. The transport stays
+/// the chosen protocol; only the headers and body shaping change.
+fn is_provider_spoof(spoof: &str) -> bool {
+    matches!(spoof.trim().to_lowercase().as_str(), "codex" | "opencode")
+}
+
+/// Normalizes the optional `spoof` field: absent or empty means no fingerprint,
+/// anything else has to name one.
+fn parse_spoof(spoof: Option<&str>) -> Result<Option<String>, APIError> {
+    match spoof.map(str::trim).filter(|spoof| !spoof.is_empty()) {
+        Some(spoof) if is_provider_spoof(spoof) => Ok(Some(spoof.to_lowercase())),
+        Some(_) => Err(APIError::new(400, "Invalid provider spoof")),
+        None => Ok(None),
+    }
 }
 
 /// Rejects a base URL that resolves to a blocked address, the same guard the

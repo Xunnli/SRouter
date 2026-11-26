@@ -323,6 +323,10 @@ struct CustomEdit {
     has_api_key: bool,
     custom_headers: Vec<(String, String)>,
     has_custom_headers: bool,
+    /// The client fingerprint to dress as. An explicit empty string clears it,
+    /// an absent key keeps the stored one.
+    spoof: Option<String>,
+    has_spoof: bool,
 }
 
 impl CustomEdit {
@@ -333,6 +337,7 @@ impl CustomEdit {
             && self.base_url.is_none()
             && !self.has_api_key
             && !self.has_custom_headers
+            && !self.has_spoof
     }
 }
 
@@ -352,6 +357,7 @@ fn parse_custom_edit(body: &[u8]) -> Result<CustomEdit, APIError> {
 
     let has_api_key = object.contains_key("api_key");
     let has_custom_headers = object.contains_key("custom_headers");
+    let has_spoof = object.contains_key("spoof");
     let custom_headers = object
         .get("custom_headers")
         .and_then(Value::as_object)
@@ -380,6 +386,12 @@ fn parse_custom_edit(body: &[u8]) -> Result<CustomEdit, APIError> {
         has_api_key,
         custom_headers,
         has_custom_headers,
+        // An empty spoof clears it, so the raw string is kept here.
+        spoof: object
+            .get("spoof")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        has_spoof,
     })
 }
 
@@ -425,6 +437,20 @@ async fn apply_custom_edit(
             .map(|credentials| credentials.custom_headers)
             .unwrap_or_default()
     };
+    let spoof = if edit.has_spoof {
+        match edit
+            .spoof
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(spoof) if is_provider_spoof(spoof) => Some(spoof.to_lowercase()),
+            Some(_) => return Err(APIError::new(400, "Invalid provider spoof")),
+            None => None,
+        }
+    } else {
+        row.spoof.clone()
+    };
 
     create_custom_provider(
         database,
@@ -436,6 +462,7 @@ async fn apply_custom_edit(
             base_url,
             api_key,
             custom_headers,
+            spoof,
         },
     )
     .await
@@ -684,6 +711,12 @@ fn is_provider_protocol(protocol: &str) -> bool {
         protocol.trim().to_lowercase().as_str(),
         "openai" | "anthropic" | "custom"
     )
+}
+
+/// The client fingerprints a custom provider can dress as. The transport stays
+/// the chosen protocol; only the headers and body shaping change.
+fn is_provider_spoof(spoof: &str) -> bool {
+    matches!(spoof.trim().to_lowercase().as_str(), "codex" | "opencode")
 }
 
 /// The provider's stored enabled flag. Without a database nothing is switched

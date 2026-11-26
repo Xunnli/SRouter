@@ -17,7 +17,8 @@ use crate::infrastructure::database::row::{integer, optional_text, text};
 /// One user-registered provider row. `credentials` is carried whole so it can be
 /// re-read without touching a secret column. `prefix` is the user-facing model
 /// prefix, read from and written to the `alias` column the schema shares with
-/// Node.
+/// Node. `spoof` is the client fingerprint the driver dresses its requests as,
+/// read from and written to `meta.spoof`.
 #[derive(Clone, Debug)]
 pub struct CustomProviderRow {
     pub id: String,
@@ -27,6 +28,7 @@ pub struct CustomProviderRow {
     pub protocol: String,
     pub base_url: String,
     pub enabled: bool,
+    pub spoof: Option<String>,
 }
 
 /// The fields `POST /v1/providers` accepts for a custom provider. The wire name
@@ -39,6 +41,7 @@ pub struct NewCustomProvider {
     pub base_url: String,
     pub api_key: Option<String>,
     pub custom_headers: Vec<(String, String)>,
+    pub spoof: Option<String>,
 }
 
 /// Lists every custom provider: a row whose category is `custom_provider` and
@@ -65,8 +68,9 @@ pub async fn list_custom_providers(
 
     let mut providers = Vec::with_capacity(rows.len());
     for row in &rows {
+        let meta = optional_text(row, "meta")?;
         // A seed row tagged in meta is a driver, not a user provider.
-        if is_seed_row(optional_text(row, "meta")?.as_deref()) {
+        if is_seed_row(meta.as_deref()) {
             continue;
         }
 
@@ -79,6 +83,7 @@ pub async fn list_custom_providers(
             protocol: text(row, "protocol")?,
             base_url: optional_text(row, "base_url")?.unwrap_or_default(),
             enabled: integer(row, "enabled")? != 0,
+            spoof: spoof_of(meta.as_deref()),
         });
     }
 
@@ -150,10 +155,17 @@ pub async fn add_custom_provider_connection(
     let mut credentials = Map::new();
     credentials.insert("api_key".to_owned(), Value::String(api_key.to_owned()));
 
+    // A sub-connection inherits the parent's client fingerprint: the spoof is a
+    // property of the endpoint, not of one account.
+    let mut meta = Map::new();
+    if let Some(spoof) = parent.spoof.as_deref() {
+        meta.insert("spoof".to_owned(), Value::String(spoof.to_owned()));
+    }
+
     sqlx::query(
         "INSERT INTO providers \
          (id, provider_id, name, alias, category, protocol, base_url, enabled, credentials, meta, created_at) \
-         VALUES (?, ?, ?, ?, 'custom_provider', ?, ?, 1, ?, '{}', ?)",
+         VALUES (?, ?, ?, ?, 'custom_provider', ?, ?, 1, ?, ?, ?)",
     )
     .bind(connection_id)
     .bind(&parent.id)
@@ -162,6 +174,7 @@ pub async fn add_custom_provider_connection(
     .bind(&parent.protocol)
     .bind(&parent.base_url)
     .bind(Value::Object(credentials).to_string())
+    .bind(Value::Object(meta).to_string())
     .bind(now_ms())
     .execute(&pool)
     .await
@@ -233,7 +246,8 @@ fn credentials_json(provider: &NewCustomProvider) -> Value {
     Value::Object(credentials)
 }
 
-/// The meta blob: `custom_headers`, when the request carried any.
+/// The meta blob: `custom_headers`, when the request carried any, and the
+/// client fingerprint when one was chosen.
 fn meta_json(provider: &NewCustomProvider) -> Value {
     let mut meta = Map::new();
     if !provider.custom_headers.is_empty() {
@@ -244,8 +258,21 @@ fn meta_json(provider: &NewCustomProvider) -> Value {
             .collect();
         meta.insert("custom_headers".to_owned(), Value::Object(headers));
     }
+    if let Some(spoof) = provider.spoof.as_deref() {
+        meta.insert("spoof".to_owned(), Value::String(spoof.to_owned()));
+    }
 
     Value::Object(meta)
+}
+
+/// Reads `meta.spoof`, the client fingerprint a custom provider dresses as.
+fn spoof_of(meta: Option<&str>) -> Option<String> {
+    let parsed = serde_json::from_str::<Value>(meta?).ok()?;
+
+    parsed
+        .get("spoof")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 /// Node tags seed rows with `meta.provider_specific_data.__seed__ = "true"`.
@@ -263,7 +290,7 @@ fn is_seed_row(meta: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{NewCustomProvider, credentials_json, meta_json};
+    use super::{NewCustomProvider, credentials_json, meta_json, spoof_of};
 
     fn provider() -> NewCustomProvider {
         NewCustomProvider {
@@ -273,6 +300,7 @@ mod tests {
             base_url: "https://example.com/v1".to_owned(),
             api_key: Some("sk-test".to_owned()),
             custom_headers: vec![],
+            spoof: None,
         }
     }
 
@@ -297,5 +325,21 @@ mod tests {
         provider.custom_headers = vec![("X-Tenant".to_owned(), "acme".to_owned())];
 
         assert_eq!(meta_json(&provider)["custom_headers"]["X-Tenant"], "acme");
+    }
+
+    #[test]
+    fn round_trips_the_spoof_fingerprint_through_meta() {
+        let mut provider = provider();
+        provider.spoof = Some("codex".to_owned());
+
+        let meta = meta_json(&provider);
+        assert_eq!(meta["spoof"], "codex");
+        assert_eq!(spoof_of(Some(&meta.to_string())).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn an_absent_spoof_reads_as_none() {
+        assert_eq!(spoof_of(Some("{}")), None);
+        assert_eq!(spoof_of(None), None);
     }
 }
