@@ -7,8 +7,8 @@ pub mod quota;
 pub mod types;
 
 mod auth;
-mod request;
-mod translate;
+pub(crate) mod request;
+pub(crate) mod translate;
 
 #[cfg(test)]
 mod tests;

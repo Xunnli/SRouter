@@ -52,9 +52,10 @@ impl ProviderShape {
     }
 }
 
-/// The client a custom provider dresses its requests as. The transport stays the
-/// chosen protocol; only the headers and the body shaping change, so an upstream
-/// that gates on the official client sees one.
+/// The client a custom provider dresses its requests as. The headers and the
+/// body shaping change, and for `Codex` the transport follows: the Codex CLI
+/// speaks the Responses API, and an upstream that retired
+/// `/chat/completions` only answers `/responses`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientSpoof {
     None,
@@ -154,12 +155,54 @@ impl CustomProvider {
         self.pick_account(&candidates).await
     }
 
+    /// Whether this provider carries its turns over the OpenAI Responses API
+    /// instead of chat completions. Only the Codex client does, and only for
+    /// the OpenAI shape: the Anthropic shape has its own protocol.
+    fn uses_responses_transport(&self) -> bool {
+        self.spoof == ClientSpoof::Codex && self.shape == ProviderShape::OpenAI
+    }
+
     /// The upstream chat endpoint for this protocol family.
     fn chat_url(&self) -> String {
+        if self.uses_responses_transport() {
+            return format!("{}/responses", self.base_url());
+        }
+
         match self.shape {
             ProviderShape::OpenAI => format!("{}/chat/completions", self.base_url()),
             ProviderShape::Anthropic => format!("{}/messages", self.base_url()),
         }
+    }
+
+    /// Folds a Responses API event stream into one OpenAI chat completion. The
+    /// buffered path has no chunks to forward, so the translator runs with
+    /// `emit = false` and only its accumulated state is rendered.
+    async fn fold_responses_stream<S>(
+        upstream: S,
+        model: &str,
+        request: &ChatCompletionRequest,
+    ) -> Result<Value, APIError>
+    where
+        S: futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>>,
+    {
+        use futures_util::StreamExt;
+
+        let mut upstream = std::pin::pin!(upstream);
+        let mut decoder = crate::features::providers::codex::translate::EventDecoder::default();
+        let mut translator = crate::features::providers::codex::translate::Translator::new(model);
+        translator.emit = false;
+
+        while let Some(item) = upstream.next().await {
+            let bytes = item.map_err(upstream_error)?;
+            for frame in decoder.push(&bytes) {
+                translator.accept(frame)?;
+            }
+        }
+        for frame in decoder.finish() {
+            translator.accept(frame)?;
+        }
+
+        translator.finish_buffered(request)
     }
 
     /// The upstream model-list endpoint.
@@ -192,6 +235,13 @@ impl CustomProvider {
         request: &ChatCompletionRequest,
         stream: bool,
     ) -> Result<Value, APIError> {
+        // The Responses transport has its own body shape, built by the same
+        // encoder the Codex driver uses; the chat transcript becomes `input`
+        // items and the stream flag belongs to that API, not the caller's.
+        if self.uses_responses_transport() {
+            return crate::features::providers::codex::request::upstream_body(model, request);
+        }
+
         let mut body = match self.shape {
             ProviderShape::OpenAI => self.openai_body(model, request, stream)?,
             ProviderShape::Anthropic => anthropic_body(request, model, stream),
@@ -216,6 +266,11 @@ impl CustomProvider {
         credentials: &CustomCredentials,
     ) -> reqwest::RequestBuilder {
         let mut builder = builder.header("content-type", "application/json");
+        if self.uses_responses_transport() {
+            // The Responses transport answers with SSE whether or not the
+            // caller asked to stream, so the header is part of the handshake.
+            builder = builder.header("accept", "text/event-stream");
+        }
         if let Some(token) = credentials.token() {
             match self.shape {
                 ProviderShape::OpenAI => {
@@ -314,6 +369,12 @@ impl CustomProvider {
                 return Err(err);
             }
 
+            // The Responses API answers with an SSE stream even for a buffered
+            // turn, so the same frames are folded into one completion.
+            if self.uses_responses_transport() {
+                return Self::fold_responses_stream(response.bytes_stream(), model, request).await;
+            }
+
             let payload: Value = response.json().await.map_err(|error| {
                 APIError::new(500, constants::providers::could_not_decode_response(&error))
             })?;
@@ -374,6 +435,17 @@ impl CustomProvider {
                     continue;
                 }
                 return Err(err);
+            }
+
+            // The Responses API streams its own event vocabulary; the Codex
+            // translator folds it back into chat-completion chunks.
+            if self.uses_responses_transport() {
+                return Ok(
+                    crate::features::providers::codex::translate::translate_stream(
+                        response.bytes_stream(),
+                        model,
+                    ),
+                );
             }
 
             return Ok(match self.shape {
@@ -696,6 +768,61 @@ mod tests {
                 && tools.iter().any(|tool| tool["function"]["name"] == "shell"),
             "the gate tools the free tier inspects must be present"
         );
+    }
+
+    #[test]
+    fn the_codex_spoof_switches_an_openai_provider_to_the_responses_api() {
+        let provider = CustomProvider::new(row("openai", Some("codex")), None).expect("provider");
+
+        // The Codex CLI speaks the Responses API, so the spoof carries that
+        // transport; an upstream that retired `/chat/completions` only answers
+        // this path.
+        assert_eq!(provider.chat_url(), "https://example.test/v1/responses");
+    }
+
+    #[test]
+    fn a_plain_openai_provider_keeps_the_chat_transport() {
+        let provider = CustomProvider::new(row("openai", None), None).expect("provider");
+
+        assert_eq!(
+            provider.chat_url(),
+            "https://example.test/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn the_codex_spoof_builds_a_responses_body() {
+        let provider = CustomProvider::new(row("openai", Some("codex")), None).expect("provider");
+        let body = provider
+            .request_body("sp-model", &request(), false)
+            .expect("body");
+
+        assert!(body.get("messages").is_none(), "no chat transcript");
+        let input = body["input"].as_array().expect("input items");
+        assert_eq!(input[0]["type"], "message");
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"][0]["type"], "input_text");
+        assert_eq!(input[0]["content"][0]["text"], "Say ok");
+        // The Responses transport always streams and stores nothing; the
+        // buffered path folds the same stream.
+        assert_eq!(body["stream"], json!(true));
+        assert_eq!(body["store"], json!(false));
+    }
+
+    #[test]
+    fn the_codex_spoof_leaves_an_anthropic_body_alone() {
+        let provider =
+            CustomProvider::new(row("anthropic", Some("codex")), None).expect("provider");
+
+        // The Responses transport belongs to the OpenAI shape, so an Anthropic
+        // provider keeps its own endpoint and layout.
+        assert_eq!(provider.chat_url(), "https://example.test/v1/messages");
+        let body = provider
+            .request_body("sp-model", &request(), false)
+            .expect("body");
+
+        assert!(body.get("input").is_none());
+        assert_eq!(body["messages"][0]["role"], "user");
     }
 
     #[test]

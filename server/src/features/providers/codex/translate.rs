@@ -24,7 +24,7 @@ use crate::protocol::usage::UsageBreakdown;
 /// grows — land in `Ignored` instead of failing the parse.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
-pub(super) enum ResponsesEvent {
+pub(crate) enum ResponsesEvent {
     #[serde(rename = "response.output_text.delta")]
     OutputTextDelta { delta: String },
     #[serde(rename = "response.reasoning_text.delta")]
@@ -93,7 +93,7 @@ impl FinishReason {
 }
 
 #[derive(Debug)]
-pub(super) enum DecodedFrame {
+pub(crate) enum DecodedFrame {
     Event(ResponsesEvent),
     /// A payload the decoder could not parse into an event; forwarded as-is.
     Raw,
@@ -104,14 +104,14 @@ pub(super) enum DecodedFrame {
 /// Splits an SSE body into events across arbitrary TCP fragmentations: lines
 /// accumulate until the blank line that ends an event.
 #[derive(Default)]
-pub(super) struct EventDecoder(SseDecoder);
+pub(crate) struct EventDecoder(SseDecoder);
 
 impl EventDecoder {
-    pub(super) fn push(&mut self, bytes: &[u8]) -> Vec<DecodedFrame> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<DecodedFrame> {
         self.0.push(bytes).into_iter().map(decode_frame).collect()
     }
 
-    pub(super) fn finish(&mut self) -> Vec<DecodedFrame> {
+    pub(crate) fn finish(&mut self) -> Vec<DecodedFrame> {
         self.0.finish().into_iter().map(decode_frame).collect()
     }
 }
@@ -136,8 +136,8 @@ fn decode_frame(payload: SsePayload) -> DecodedFrame {
 /// Feeds Responses events and produces OpenAI `chat.completion.chunk` values.
 /// The buffered path runs the same translator with `emit = false`, folding the
 /// accumulated state into one completion instead of chunks.
-pub(super) struct Translator {
-    pub(super) emit: bool,
+pub(crate) struct Translator {
+    pub(crate) emit: bool,
     model: String,
     id: String,
     created: i64,
@@ -152,7 +152,7 @@ pub(super) struct Translator {
 }
 
 impl Translator {
-    pub(super) fn new(model: &str) -> Self {
+    pub(crate) fn new(model: &str) -> Self {
         Self {
             emit: true,
             model: model.to_owned(),
@@ -169,7 +169,7 @@ impl Translator {
         }
     }
 
-    pub(super) fn accept(&mut self, frame: DecodedFrame) -> Result<Vec<Value>, APIError> {
+    pub(crate) fn accept(&mut self, frame: DecodedFrame) -> Result<Vec<Value>, APIError> {
         match frame {
             DecodedFrame::Event(event) => Ok(self.accept_event(event)),
             DecodedFrame::Raw | DecodedFrame::Done => Ok(Vec::new()),
@@ -332,7 +332,7 @@ impl Translator {
         vec![encode_chunk(chunk), Bytes::from_static(b"data: [DONE]\n\n")]
     }
 
-    pub(super) fn finish_buffered(
+    pub(crate) fn finish_buffered(
         mut self,
         request: &ChatCompletionRequest,
     ) -> Result<Value, APIError> {
@@ -383,7 +383,7 @@ impl Translator {
 /// Translates the upstream Responses SSE into OpenAI chat chunks, keeping the
 /// line buffer across network reads and ending the client stream the way the
 /// Chat Completions protocol requires.
-pub(super) fn translate_stream<S>(upstream: S, model: &str) -> ProviderStream
+pub(crate) fn translate_stream<S>(upstream: S, model: &str) -> ProviderStream
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {

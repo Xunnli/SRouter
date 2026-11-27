@@ -14,7 +14,7 @@ use crate::protocol::model::{
 /// `input` items, chat tools become flat function tools, and the stream flags
 /// are the adapter's own (`stream: true`, `store: false`, the shape the official
 /// client sends).
-pub(super) fn upstream_body(
+pub(crate) fn upstream_body(
     model_key: &str,
     request: &ChatCompletionRequest,
 ) -> Result<Value, APIError> {
