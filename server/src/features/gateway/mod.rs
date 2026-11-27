@@ -1,4 +1,5 @@
-//! Gateway feature: chat, messages, images, fallback, translation, and SSE.
+//! Gateway feature: chat, messages, images, responses, fallback, translation,
+//! and SSE.
 
 use std::pin::Pin;
 
@@ -18,6 +19,7 @@ pub mod interception;
 pub mod interceptor;
 pub mod limits;
 pub mod messages;
+pub mod responses;
 pub mod routes;
 pub mod search;
 pub mod token_saver;

@@ -3,11 +3,12 @@ use axum::{Router, routing::post};
 use crate::features::gateway::chat::create_completion;
 use crate::features::gateway::images::create_image;
 use crate::features::gateway::messages::{count_tokens, create_message};
+use crate::features::gateway::responses::create_response;
 use crate::state::AppState;
 
-/// Mounts the chat, messages, and images routes. The composition root layers the rate
-/// limiter and the API-key guard over this router. The compatibility alias
-/// `/v1/v1/*` is applied by the composition root in `app.rs`.
+/// Mounts the chat, messages, responses, and images routes. The composition
+/// root layers the rate limiter and the API-key guard over this router. The
+/// compatibility alias `/v1/v1/*` is applied by the composition root in `app.rs`.
 pub fn create_gateway_router() -> Router<AppState> {
     Router::new()
         .route("/chat/completions", post(create_completion))
@@ -15,5 +16,6 @@ pub fn create_gateway_router() -> Router<AppState> {
         .route("/chat", post(create_completion))
         .route("/messages", post(create_message))
         .route("/messages/count_tokens", post(count_tokens))
+        .route("/responses", post(create_response))
         .route("/images/generations", post(create_image))
 }

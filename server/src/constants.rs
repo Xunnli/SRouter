@@ -352,6 +352,17 @@ pub mod gateway {
         }
     }
 
+    /// Rejection copy for the OpenAI Responses route (`POST /v1/responses`).
+    /// The route has no Node oracle: it is a Responses-API facade over the same
+    /// internal chat contract, so its copy follows the chat route's wording.
+    pub mod responses {
+        pub const INPUT_REQUIRED: &str = "Missing required parameter 'input'";
+        /// `input` parsed, but carried no item this gateway can send upstream
+        /// (every entry was a `reasoning` or otherwise unmappable item).
+        pub const INPUT_EMPTY: &str =
+            "Parameter 'input' contains no item that can be forwarded to a provider";
+    }
+
     /// Rejection copy for the Anthropic messages route. Every string is
     /// frozen against the Node `AnthropicMessageRequestSchema` failures,
     /// probed black-box through `apps/api` (`MessagesController`), because
