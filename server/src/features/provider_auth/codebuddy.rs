@@ -31,7 +31,7 @@ use crate::state::AppState;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 // The auth endpoints expect the plugin version; inference expects the CLI version.
 const GLOBAL_USER_AGENT: &str = "IDE/2.63.2 CodeBuddy/2.63.2";
-const CN_USER_AGENT: &str = "CLI/2.96.0 CodeBuddy/2.96.0";
+const CN_USER_AGENT: &str = "CLI/2.191.3 CodeBuddy/2.191.3";
 
 #[derive(Clone, Debug)]
 pub struct CodeBuddyAuthEndpoints {

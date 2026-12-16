@@ -48,9 +48,11 @@ pub const CODEX_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 pub const CODEX_ORIGINATOR: &str = "codex_cli_rs";
 
 /// The official client's user-agent shape, `<originator>/<version> (<os>; <arch>)
-/// <client> (<originator>; <version>)`, so the pair stays self-consistent.
+/// <client> (<originator>; <version>)`, so the pair stays self-consistent. The
+/// version tracks the latest published CLI release, not the binary the shape
+/// was captured from.
 pub const CODEX_USER_AGENT: &str =
-    "codex_cli_rs/0.160.0 (Linux; x86_64) srouter (codex_cli_rs; 0.160.0)";
+    "codex_cli_rs/0.178.0 (Linux; x86_64) srouter (codex_cli_rs; 0.178.0)";
 
 /// Registry lookup keys: the base id is also the user-facing alias, so a model
 /// advertises as `openai_codex/<slug>` (the id the Node gateway uses), while also
@@ -72,7 +74,7 @@ pub const CODEX_PROVIDER: ProviderMetadata = ProviderMetadata {
 };
 
 /// Client version sent in `?client_version=` to `GET {base}/models`.
-pub const CODEX_CLIENT_VERSION: &str = "0.160.0";
+pub const CODEX_CLIENT_VERSION: &str = "0.178.0";
 
 /// Hosts the executor talks to. Production defaults are the constants above;
 /// tests inject the fake upstream through `adapter_with_endpoints`.

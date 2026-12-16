@@ -79,7 +79,7 @@ pub fn anthropic_beta(model: &str) -> String {
 /// that does not identify as the official client, so these ride every OAuth call.
 pub const CLAUDE_CLI_HEADERS: &[(&str, &str)] = &[
     ("Anthropic-Dangerous-Direct-Browser-Access", "true"),
-    ("User-Agent", "claude-cli/2.1.92 (external, sdk-cli)"),
+    ("User-Agent", "claude-cli/2.1.348 (external, sdk-cli)"),
     ("X-App", "cli"),
     ("X-Stainless-Helper-Method", "stream"),
     ("X-Stainless-Retry-Count", "0"),
