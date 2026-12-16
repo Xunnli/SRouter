@@ -133,7 +133,7 @@ impl OpenCodeExecutor {
             .raw()
             .post(self.chat_completions_url())
             .timeout(self.client.request_timeout())
-            .header("User-Agent", "opencode/latest/2.0.15/cli")
+            .header("User-Agent", "opencode/latest/2.5.1/cli")
             .header("Authorization", &auth_header)
             .header("x-opencode-client", "cli")
             .header(
@@ -208,7 +208,7 @@ impl OpenCodeExecutor {
             .client
             .raw()
             .post(self.chat_completions_url())
-            .header("User-Agent", "opencode/latest/2.0.15/cli")
+            .header("User-Agent", "opencode/latest/2.5.1/cli")
             .header("Authorization", &auth_header)
             .header("x-opencode-client", "cli")
             .header(
@@ -265,7 +265,7 @@ pub(crate) fn spoof_headers() -> Vec<(&'static str, String)> {
     let session_id = generate_opencode_session_id();
 
     vec![
-        ("User-Agent", "opencode/latest/2.0.15/cli".to_owned()),
+        ("User-Agent", "opencode/latest/2.5.1/cli".to_owned()),
         ("x-opencode-client", "cli".to_owned()),
         (
             "x-opencode-project",

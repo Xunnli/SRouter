@@ -64,7 +64,7 @@ pub const QODER_MACHINE_TYPE: &str = "5";
 pub const QODER_MACHINE_OS: &str = "x86_64_windows";
 pub const QODER_DATA_POLICY: &str = "disagree";
 pub const QODER_LOGIN_VERSION: &str = "v2";
-pub const QODER_USER_AGENT: &str = "qodercli/1.0.0";
+pub const QODER_USER_AGENT: &str = "qodercli/1.1.113";
 
 /// 1024-bit RSA public key the gateway encrypts each AES key with.
 pub const QODER_RSA_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----

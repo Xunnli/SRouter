@@ -30,7 +30,7 @@ pub const CODEBUDDY_CN_WEB_URL: &str = "https://www.codebuddy.cn";
 /// oracle's default (`packages/executors/src/codebuddy.ts`).
 pub const CODEBUDDY_USER_AGENT: &str = "IDE/2.108.1 CodeBuddy/2.108.1";
 /// Inference user agent of the China (CLI) flavor.
-pub const CODEBUDDY_CN_USER_AGENT: &str = "CLI/2.96.0 CodeBuddy/2.96.0";
+pub const CODEBUDDY_CN_USER_AGENT: &str = "CLI/2.191.3 CodeBuddy/2.191.3";
 
 /// Registry lookup keys for the global flavor. The base id is also the
 /// user-facing alias, so a model advertises as `codebuddy/<upstream id>`.

@@ -27,7 +27,7 @@ pub const COMMANDCODE_CALLBACK_PATH: &str = "/auth/commandcode/callback";
 pub const COMMANDCODE_RELAY_PATH: &str = "/auth/commandcode/relay.mjs";
 /// The CLI wire version the relay reads for capability gating. It is a vendor
 /// version, not ours: it may need bumping without any change on this side.
-pub const COMMANDCODE_CLI_VERSION: &str = "0.52.1";
+pub const COMMANDCODE_CLI_VERSION: &str = "1.96.3";
 
 /// Registry lookup keys. The base id is also the user-facing alias, so a model
 /// advertises as `commandcode/<vendor>/<model>`.
