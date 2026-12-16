@@ -255,7 +255,7 @@ async fn fetch_identity_and_org(
         .raw()
         .get(format!("{OPENCODE_BASE_CONSOLE_URL}/api/user"))
         .header(reqwest::header::AUTHORIZATION, &auth_header)
-        .header(reqwest::header::USER_AGENT, "opencode/latest/2.0.15/cli")
+        .header(reqwest::header::USER_AGENT, "opencode/latest/2.5.1/cli")
         .send()
         .await;
 
@@ -271,7 +271,7 @@ async fn fetch_identity_and_org(
         .raw()
         .get(format!("{OPENCODE_BASE_CONSOLE_URL}/api/orgs"))
         .header(reqwest::header::AUTHORIZATION, &auth_header)
-        .header(reqwest::header::USER_AGENT, "opencode/latest/2.0.15/cli")
+        .header(reqwest::header::USER_AGENT, "opencode/latest/2.5.1/cli")
         .send()
         .await;
 

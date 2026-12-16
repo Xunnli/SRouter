@@ -734,7 +734,7 @@ mod tests {
 
         assert_eq!(
             header(&headers, "user-agent"),
-            Some("opencode/latest/2.0.15/cli")
+            Some("opencode/latest/2.5.1/cli")
         );
         assert_eq!(header(&headers, "x-opencode-client"), Some("cli"));
         assert!(header(&headers, "originator").is_none());

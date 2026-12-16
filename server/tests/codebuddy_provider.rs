@@ -307,7 +307,7 @@ async fn codebuddy_cn_request_uses_the_cli_headers_and_domain() {
     );
     assert_eq!(
         fake.with(|state| state.last_user_agent.clone()),
-        "CLI/2.96.0 CodeBuddy/2.96.0"
+        "CLI/2.191.3 CodeBuddy/2.191.3"
     );
     assert_eq!(fake.with(|state| state.last_ide_type.clone()), "CLI");
     assert_eq!(
