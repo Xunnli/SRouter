@@ -30,10 +30,13 @@ use serde_json::Value;
 use crate::constants;
 use crate::error::APIError;
 use crate::features::api_keys::{APIPrincipal, ensure_model_allowed_any};
+use crate::features::combos::target::{
+    is_fallback_eligible, is_fallback_eligible_status, resolve_target,
+};
 use crate::features::gateway::interception::{
-    LogError, MAX_INTERCEPT_DEPTH, StreamTurn, body_error_to_api_error, log_request, observe_usage,
-    read_json_body, run_buffered_interception, stream_error_payload, stream_log_status,
-    try_intercept, unresolved_provider_id,
+    LogError, MAX_INTERCEPT_DEPTH, StreamTurn, add_usage, body_error_to_api_error, log_request,
+    observe_usage, read_json_body, run_buffered_interception, stream_error_payload,
+    stream_log_status, try_intercept, unresolved_provider_id,
 };
 use crate::features::gateway::limits::{ensure_within_context_limit, reserve_api_key_quota};
 use crate::features::gateway::token_saver::apply_to_request;
@@ -128,21 +131,23 @@ pub async fn create_response(
 
     // Resolve before reserving: an unregistered model returns without logging,
     // and a reservation that is never settled would stay charged.
-    let resolved = match state.providers.resolve(&chat_request.model) {
-        Some(resolved) => resolved,
-        None => {
+    let mut target = match resolve_target(&state, &chat_request.model).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
             state.providers.maybe_refresh_catalogs(false).await;
-            match state.providers.resolve(&chat_request.model) {
-                Some(resolved) => resolved,
-                None => {
+            match resolve_target(&state, &chat_request.model).await {
+                Ok(Some(target)) => target,
+                Ok(None) => {
                     return APIError::new(
                         404,
                         constants::gateway::model_not_registered(&responses_request.model),
                     )
                     .into_response();
                 }
+                Err(error) => return error.into_response(),
             }
         }
+        Err(error) => return error.into_response(),
     };
 
     log_context.reserved_tokens =
@@ -151,11 +156,11 @@ pub async fn create_response(
             Err(error) => return error.into_response(),
         };
 
-    let chat = match run_buffered_interception(&state, &resolved, chat_request, &log_context).await
-    {
-        Ok(chat) => chat,
-        Err(error) => return error.into_response(),
-    };
+    let chat =
+        match run_buffered_interception(&state, &mut target, chat_request, &log_context).await {
+            Ok(chat) => chat,
+            Err(error) => return error.into_response(),
+        };
 
     let response = chat_to_responses_response(
         &chat,
@@ -206,27 +211,60 @@ async fn run_streaming_loop(
     // immediate first tick so the next one lands one period later.
     heartbeat.tick().await;
 
-    while current_depth <= MAX_INTERCEPT_DEPTH {
-        let resolved = match state.providers.resolve(&chat_request.model) {
-            Some(resolved) => resolved,
-            None => {
-                state.providers.maybe_refresh_catalogs(false).await;
-                match state.providers.resolve(&chat_request.model) {
-                    Some(resolved) => resolved,
-                    None => {
-                        fail_unresolved(
-                            &state,
-                            &context,
-                            &chat_request.model,
-                            &original_model,
-                            &tx,
-                        )
+    // The rotation is fixed for the whole request: re-resolving after an
+    // interception turn would advance the combo cursor again and skip members.
+    let mut target = match resolve_target(&state, &chat_request.model).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            state.providers.maybe_refresh_catalogs(false).await;
+            match resolve_target(&state, &chat_request.model).await {
+                Ok(Some(target)) => target,
+                Ok(None) => {
+                    fail_unresolved(&state, &context, &chat_request.model, &original_model, &tx)
                         .await;
-                        return;
-                    }
+                    return;
+                }
+                Err(error) => {
+                    let _ = tx.send(Ok(sse::error_event_bytes(&error))).await;
+                    let provider_id = unresolved_provider_id(&chat_request.model).to_owned();
+                    log_request(
+                        &state,
+                        &context,
+                        &provider_id,
+                        &chat_request.model,
+                        None,
+                        error.status(),
+                        &UsageBreakdown::default(),
+                        Some(&LogError::Gateway(&error)),
+                    )
+                    .await;
+                    return;
                 }
             }
-        };
+        }
+        Err(error) => {
+            let _ = tx.send(Ok(sse::error_event_bytes(&error))).await;
+            let provider_id = unresolved_provider_id(&chat_request.model).to_owned();
+            log_request(
+                &state,
+                &context,
+                &provider_id,
+                &chat_request.model,
+                None,
+                error.status(),
+                &UsageBreakdown::default(),
+                Some(&LogError::Gateway(&error)),
+            )
+            .await;
+            return;
+        }
+    };
+
+    while current_depth <= MAX_INTERCEPT_DEPTH {
+        let resolved = target.current().clone();
+        // Usage of this attempt alone: a failed attempt is discarded instead of
+        // being billed to the request when a later member succeeds.
+        let mut attempt_usage = UsageBreakdown::default();
 
         let mut stream = match resolved
             .adapter
@@ -235,6 +273,9 @@ async fn run_streaming_loop(
         {
             Ok(stream) => stream,
             Err(error) => {
+                if is_fallback_eligible(&error) && target.advance() {
+                    continue;
+                }
                 let _ = tx.send(Ok(sse::error_event_bytes(&error))).await;
                 log_request(
                     &state,
@@ -262,6 +303,7 @@ async fn run_streaming_loop(
             let bytes = tokio::select! {
                 biased;
                 _ = tx.closed() => {
+                    add_usage(&mut stream_usage, &attempt_usage);
                     log_request(
                         &state,
                         &context,
@@ -277,6 +319,7 @@ async fn run_streaming_loop(
                 }
                 _ = heartbeat.tick() => {
                     if tx.send(Ok(sse::heartbeat_bytes())).await.is_err() {
+                        add_usage(&mut stream_usage, &attempt_usage);
                         log_request(
                             &state,
                             &context,
@@ -299,18 +342,19 @@ async fn run_streaming_loop(
             };
 
             for json in decoder.push(&bytes) {
-                observe_usage(&json, &mut stream_usage);
+                observe_usage(&json, &mut attempt_usage);
 
-                if let Some((status, message, code)) = stream_error_payload(&json) {
-                    let error = APIError::new(status, message.clone());
-                    let _ = tx.send(Ok(sse::error_event_bytes(&error))).await;
-                    failure = Some((status, message, code));
+                // The failure event is sent once the fallback decision below
+                // is known, so a retried attempt never reaches the client.
+                if let Some(payload) = stream_error_payload(&json) {
+                    failure = Some(payload);
                     break 'read;
                 }
 
                 if streamed_directly {
                     for event in translator.feed_chunk(&json) {
                         if tx.send(Ok(event)).await.is_err() {
+                            add_usage(&mut stream_usage, &attempt_usage);
                             log_request(
                                 &state,
                                 &context,
@@ -335,6 +379,7 @@ async fn run_streaming_loop(
                     for chunk in buffered_chunks.drain(..) {
                         for event in translator.feed_chunk(&chunk) {
                             if tx.send(Ok(event)).await.is_err() {
+                                add_usage(&mut stream_usage, &attempt_usage);
                                 log_request(
                                     &state,
                                     &context,
@@ -358,6 +403,13 @@ async fn run_streaming_loop(
         // chat route: the log row carries the failure status with zero usage and
         // `log_request` releases the reservation instead of settling it.
         if let Some((status, message, stream_code)) = failure.take() {
+            // Nothing reached the client yet and the failure is the kind a
+            // combo falls back on, so the turn is retried on the next member.
+            if !streamed_directly && is_fallback_eligible_status(status) && target.advance() {
+                continue;
+            }
+            let error = APIError::new(status, message.clone());
+            let _ = tx.send(Ok(sse::error_event_bytes(&error))).await;
             log_request(
                 &state,
                 &context,
@@ -374,6 +426,9 @@ async fn run_streaming_loop(
             .await;
             return;
         }
+
+        // The attempt is kept from here on, so its usage joins the request total.
+        add_usage(&mut stream_usage, &attempt_usage);
 
         if streamed_directly {
             for event in translator.finish() {

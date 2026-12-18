@@ -21,7 +21,7 @@ use crate::protocol::usage::UsageBreakdown;
 use crate::state::AppState;
 
 /// Folds one usage breakdown into the running total.
-pub(super) fn add_usage(total: &mut UsageBreakdown, usage: &UsageBreakdown) {
+pub(crate) fn add_usage(total: &mut UsageBreakdown, usage: &UsageBreakdown) {
     total.prompt_tokens += usage.prompt_tokens;
     total.completion_tokens += usage.completion_tokens;
     total.total_tokens += usage.total_tokens;

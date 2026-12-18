@@ -29,6 +29,30 @@ pub async fn register_custom_providers(
     Ok(())
 }
 
+/// Rebuilds the live custom-provider set after an import replaced the database
+/// file. `previous_ids` are the adapters registered from the file that was just
+/// replaced: they are dropped first, because the imported file may not carry
+/// their rows. Each imported provider is then registered and its catalog fetched
+/// again, since the model list only ever lived in memory and an export cannot
+/// carry it.
+pub async fn reload_custom_providers(
+    registry: &ProviderRegistry,
+    database: &AppDatabase,
+    previous_ids: &[String],
+) -> Result<(), APIError> {
+    for id in previous_ids {
+        registry.unregister(id);
+    }
+
+    for row in list_custom_providers(database).await? {
+        let adapter = adapter_from_row(row, Some(database.clone()))?;
+        adapter.maybe_refresh(true).await;
+        registry.register_runtime(adapter);
+    }
+
+    Ok(())
+}
+
 /// Re-reads one provider row and (re)registers it, so an edited provider serves
 /// its new base URL and credentials immediately.
 pub async fn refresh_custom_provider(

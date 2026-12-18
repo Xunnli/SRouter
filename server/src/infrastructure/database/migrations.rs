@@ -19,7 +19,7 @@ use crate::error::APIError;
 
 /// The schema version this build writes. A database reporting a higher
 /// version is refused instead of downgraded.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// The version whose migration step added the request-log columns and the
 /// legacy id upgrade; files already at or above it must not replay that step.
@@ -49,6 +49,9 @@ const REQUEST_LOG_INTEGRITY_V6_SQL: &str =
 /// drops the two indexes v6 added and backfills the customer on old rows.
 const REQUEST_LOG_OWNER_V7_SQL: &str =
     include_str!("../../../migrations/0007_request_log_owner.sql");
+/// The v8 model combos (`server/migrations/0008_model_combos.sql`). The table
+/// is new, so no legacy shape carries rows to capture or restore.
+const MODEL_COMBOS_V8_SQL: &str = include_str!("../../../migrations/0008_model_combos.sql");
 
 /// Brings the SQLite file to [`SCHEMA_VERSION`].
 pub async fn run(pool: &SqlitePool) -> Result<(), APIError> {
@@ -154,6 +157,11 @@ pub async fn run(pool: &SqlitePool) -> Result<(), APIError> {
         .map_err(sql_error(
             constants::database::context::APPLY_REQUEST_LOG_OWNER,
         ))?;
+
+    sqlx::raw_sql(MODEL_COMBOS_V8_SQL)
+        .execute(&mut *transaction)
+        .await
+        .map_err(sql_error(constants::database::context::APPLY_MODEL_COMBOS))?;
 
     let record_version = format!("PRAGMA user_version = {SCHEMA_VERSION}");
     sqlx::raw_sql(sqlx::AssertSqlSafe(record_version))

@@ -2,6 +2,7 @@ import {
   BarChart3,
   Cpu,
   KeyRound,
+  Layers,
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
@@ -17,7 +18,14 @@ import { Tooltip } from "@/components/arc/tooltip/tooltip"
 import SRouterMark from "@/components/seavx/SRouterMark"
 
 export type DashboardTab =
-  "overview" | "providers" | "usage" | "logs" | "keys" | "users" | "settings"
+  | "overview"
+  | "providers"
+  | "combos"
+  | "usage"
+  | "logs"
+  | "keys"
+  | "users"
+  | "settings"
 
 /**
  * The section names, keyed by their tab. The rail labels each row with it and
@@ -27,6 +35,7 @@ export type DashboardTab =
 export const TAB_LABELS = {
   overview: "Overview",
   providers: "Providers",
+  combos: "Combos",
   usage: "Usage and quota",
   logs: "Request logs",
   keys: "API keys",
@@ -50,6 +59,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { id: "overview", icon: LayoutDashboard },
       { id: "providers", icon: Cpu },
+      { id: "combos", icon: Layers },
       { id: "usage", icon: BarChart3 },
       { id: "logs", icon: Terminal },
       { id: "keys", icon: KeyRound },

@@ -41,6 +41,9 @@
 //! | `PortalMe`              | `GET /v1/portal/me`                             |
 //! | `ModelListResponse`     | `GET /v1/models`                               |
 //! | `CatalogModel`          | one entry of that list                         |
+//! | `ComboListResponse`     | `GET /v1/combos`                               |
+//! | `Combo`                 | one entry of that list, the `POST`/`PATCH` answer |
+//! | `ComboInput`            | `POST`/`PATCH` `/v1/combos` body                |
 //! | `PricingListResponse`   | `GET /v1/models/pricing`                       |
 //! | `QuotaResponse`         | `GET /v1/quota`, `GET /v1/qouta`               |
 //! | `ProviderListResponse`  | `GET /v1/providers`                            |
@@ -72,6 +75,7 @@ use crate::features::api_keys::{CreateAPIKeyInput, UpdateAPIKeyInput};
 use crate::features::catalog::models::{CatalogModel, ModelListResponse};
 use crate::features::catalog::pricing::PricingListResponse;
 use crate::features::catalog::quota::QuotaResponse;
+use crate::features::combos::{Combo, ComboInput, ComboListResponse};
 use crate::features::database_transfer::routes::DatabaseImportResponse;
 use crate::features::logs::{LiveEvent, LogsResponse};
 use crate::features::providers::management::VerifyResponse;
@@ -121,6 +125,9 @@ pub fn types() -> Types {
         .register::<CreatedUserResponse>()
         .register::<UserListResponse>()
         .register::<PortalLoginInput>()
+        .register::<Combo>()
+        .register::<ComboListResponse>()
+        .register::<ComboInput>()
         .register::<PortalMe>()
         .register::<CatalogModel>()
         .register::<ModelListResponse>()

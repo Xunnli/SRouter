@@ -806,6 +806,40 @@ pub mod settings {
         "no database is configured; database facts are unavailable";
 }
 
+/// `/v1/combos` and combo model resolution.
+pub mod combos {
+    pub const DATABASE_REQUIRED: &str = "no database is configured; combos cannot be persisted";
+    pub const INVALID_PAYLOAD: &str = "Invalid combo payload";
+    pub const NAME_REQUIRED: &str = "A combo name is required";
+    pub const NAME_HAS_SEPARATOR: &str = "A combo name cannot contain '/'";
+    pub const MODELS_REQUIRED: &str = "A combo needs at least one model";
+    pub const MEMBER_EMPTY: &str = "A combo member cannot be empty";
+
+    pub fn name_taken_by_model(name: impl std::fmt::Display) -> String {
+        format!("Model '{name}' already exists; choose another combo name")
+    }
+
+    pub fn name_taken(name: impl std::fmt::Display) -> String {
+        format!("A combo named '{name}' already exists")
+    }
+
+    pub fn unknown_member(model: impl std::fmt::Display) -> String {
+        format!("Model '{model}' is not registered, so it cannot be a combo member")
+    }
+
+    pub fn duplicate_member(model: impl std::fmt::Display) -> String {
+        format!("Model '{model}' appears more than once in the combo")
+    }
+
+    pub fn nested_combo(name: impl std::fmt::Display) -> String {
+        format!("Combo '{name}' cannot be a member of another combo")
+    }
+
+    pub fn not_found(id: impl std::fmt::Display) -> String {
+        format!("Combo '{id}' not found")
+    }
+}
+
 /// `/v1/logs` and the usage event stream.
 pub mod logs {
     pub const TOO_MANY_STREAMS: &str = "Too many usage event streams";
@@ -1009,6 +1043,30 @@ pub mod database {
         format!("could not read a custom model id: {error}")
     }
 
+    pub fn could_not_list_combos(error: impl std::fmt::Display) -> String {
+        format!("could not list model combos: {error}")
+    }
+
+    pub fn could_not_read_combo(error: impl std::fmt::Display) -> String {
+        format!("could not read a model combo: {error}")
+    }
+
+    pub fn could_not_read_combo_members(error: impl std::fmt::Display) -> String {
+        format!("could not read a model combo's members: {error}")
+    }
+
+    pub fn could_not_create_combo(error: impl std::fmt::Display) -> String {
+        format!("could not create the model combo: {error}")
+    }
+
+    pub fn could_not_update_combo(error: impl std::fmt::Display) -> String {
+        format!("could not update the model combo: {error}")
+    }
+
+    pub fn could_not_delete_combo(error: impl std::fmt::Display) -> String {
+        format!("could not delete the model combo: {error}")
+    }
+
     /// Action labels fed to [`with_context`] at each statement site.
     pub mod context {
         // Admin auth store.
@@ -1056,6 +1114,7 @@ pub mod database {
         pub const APPLY_REQUEST_LOG_V3: &str = "apply request-log v3 migration";
         pub const APPLY_REQUEST_LOG_INTEGRITY: &str = "apply the request-log v6 migration";
         pub const APPLY_REQUEST_LOG_OWNER: &str = "apply the request-log v7 migration";
+        pub const APPLY_MODEL_COMBOS: &str = "apply the model combos v8 migration";
         pub const APPLY_CURRENT_SCHEMA: &str = "apply the current schema";
         pub const APPLY_USERS_V5: &str = "apply the users v5 migration";
         pub const COUNT_TABLE_ROWS: &str = "count rows in a legacy table";

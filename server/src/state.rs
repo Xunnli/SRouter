@@ -10,6 +10,7 @@ use crate::features::api_keys::{
     APIKeyRepository, APIKeyStore, EmptyAPIKeyRepository, EmptyAPIKeyStore,
 };
 use crate::features::catalog::QuotaCache;
+use crate::features::combos::target::ComboRotation;
 use crate::features::gateway::search::SearchService;
 use crate::features::providers::ProviderRegistry;
 use crate::http::middleware::rate_limit::RateLimiter;
@@ -94,6 +95,8 @@ pub struct AppState {
     pub search: Arc<SearchService>,
     pub quota_cache: Arc<QuotaCache>,
     pub upstream_semaphore: Arc<Semaphore>,
+    /// Round-robin positions for combo model ids.
+    pub combo_rotation: Arc<ComboRotation>,
 }
 
 impl AppState {
@@ -127,6 +130,7 @@ impl AppState {
             search: Arc::new(SearchService::new()),
             quota_cache: Arc::new(QuotaCache::new()),
             upstream_semaphore: Arc::new(Semaphore::new(upstream_concurrency)),
+            combo_rotation: Arc::new(ComboRotation::default()),
         }
     }
 
