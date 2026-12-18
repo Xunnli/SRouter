@@ -240,8 +240,8 @@ impl ProviderRegistry {
             return None;
         }
 
-        if let Some((prefix, bare_model)) = model.split_once('/') {
-            let adapter = self.read_adapters().get(prefix)?.clone();
+        if let Some((_, bare_model)) = model.split_once('/') {
+            let adapter = self.matching_adapters(model).into_iter().next()?;
 
             return Some(ResolvedModel {
                 adapter,
@@ -249,18 +249,7 @@ impl ProviderRegistry {
             });
         }
 
-        let mut matches: Vec<ProviderAdapter> = self
-            .adapters_sorted()
-            .into_iter()
-            .filter(|adapter| {
-                adapter.models().iter().any(|id| {
-                    id.as_str() == model || (model.contains('.') && model.replace('.', "-") == *id)
-                })
-            })
-            .collect();
-        matches.sort_by_key(|adapter| adapter.id().to_owned());
-        matches.dedup_by_key(|adapter| adapter.id().to_owned());
-
+        let matches = self.matching_adapters(model);
         if matches.is_empty() {
             return None;
         }
@@ -281,6 +270,46 @@ impl ProviderRegistry {
                 adapter: adapter.clone(),
                 model: model.to_owned(),
             })
+    }
+
+    /// Whether `model` would resolve to a provider, without advancing the
+    /// bare-id selection cursor. The combo routes use it to refuse a name a
+    /// real model or provider prefix already answers to.
+    pub fn is_registered(&self, model: &str) -> bool {
+        !self.matching_adapters(model).is_empty()
+    }
+
+    /// Every adapter that answers `model`, deduplicated by base id and sorted
+    /// by it: the prefix's adapter for a prefixed id, or every adapter
+    /// advertising a bare id.
+    fn matching_adapters(&self, model: &str) -> Vec<ProviderAdapter> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Vec::new();
+        }
+
+        if let Some((prefix, _)) = model.split_once('/') {
+            return self
+                .read_adapters()
+                .get(prefix)
+                .cloned()
+                .into_iter()
+                .collect();
+        }
+
+        let mut matches: Vec<ProviderAdapter> = self
+            .adapters_sorted()
+            .into_iter()
+            .filter(|adapter| {
+                adapter.models().iter().any(|id| {
+                    id.as_str() == model || (model.contains('.') && model.replace('.', "-") == *id)
+                })
+            })
+            .collect();
+        matches.sort_by_key(|adapter| adapter.id().to_owned());
+        matches.dedup_by_key(|adapter| adapter.id().to_owned());
+
+        matches
     }
 
     /// Every id that names the same model as `requested`, each prefixed the way

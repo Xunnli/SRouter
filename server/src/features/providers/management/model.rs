@@ -15,6 +15,10 @@ use crate::infrastructure::database::providers::{CustomProviderRow, ProviderConn
 pub struct ProviderEntry {
     pub id: String,
     pub name: String,
+    /// The model-id prefix the provider advertises under, which is not always
+    /// its id: `opencode_zen` serves `zen/...`. The catalog's `owned_by` and
+    /// every model id prefix carry this value.
+    pub alias: String,
     pub category: String,
     pub protocol: ProviderProtocol,
     pub default_base_url: String,
@@ -46,6 +50,7 @@ impl ProviderEntry {
         Self {
             id: metadata.id.to_owned(),
             name: metadata.name.to_owned(),
+            alias: metadata.alias.to_owned(),
             category: metadata.category.to_owned(),
             protocol: metadata.protocol,
             default_base_url: metadata.base_url.to_owned(),
@@ -68,6 +73,8 @@ impl ProviderEntry {
         Self {
             id: row.id.clone(),
             name: row.name.clone(),
+            // Same prefix the executor resolves: the row's alias, else its id.
+            alias: row.prefix.clone().unwrap_or_else(|| row.id.clone()),
             category: row.category.clone(),
             protocol: ProviderProtocol::parse(&row.protocol),
             default_base_url: row.base_url.clone(),

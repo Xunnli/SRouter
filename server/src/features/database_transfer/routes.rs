@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::clock::now_ms;
 use crate::error::APIError;
 use crate::features::admin_auth::session::cleared_cookie;
+use crate::features::providers::custom::{list_custom_providers, reload_custom_providers};
 use crate::state::AppState;
 
 use super::multipart::stream_database_field;
@@ -153,6 +154,17 @@ async fn import_handler(
     set_private_dir_mode(&directory)?;
     let candidate_path = directory.join("database.db");
 
+    // The registry is keyed by the rows of the file about to be replaced, so the
+    // ids are captured first and dropped after the swap. A read failure must not
+    // block the import: a damaged database is exactly what an import recovers.
+    let previous_provider_ids = match list_custom_providers(database).await {
+        Ok(rows) => rows.into_iter().map(|row| row.id).collect::<Vec<_>>(),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not list the custom providers before the import");
+            Vec::new()
+        }
+    };
+
     let result = stream_database_field(request, &state, &candidate_path).await;
     let result = match result {
         // The export is gzipped now; an older plain `.db` upload still passes
@@ -167,6 +179,15 @@ async fn import_handler(
     let _ = std::fs::remove_dir_all(&directory);
 
     let import = result?;
+    // The imported file carries its own provider rows, so the live registry is
+    // stale. Reloading also refetches each custom catalog, which an export
+    // cannot carry. Best-effort like the boot registration: the database itself
+    // was replaced successfully, and a restart repeats this anyway.
+    if let Err(error) =
+        reload_custom_providers(&state.providers, database, &previous_provider_ids).await
+    {
+        tracing::warn!(error = %error, "could not reload the custom providers after the import");
+    }
     let mut response = Json(DatabaseImportResponse {
         ok: true,
         backup_path: import.backup_path,

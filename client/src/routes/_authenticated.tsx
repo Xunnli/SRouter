@@ -12,10 +12,18 @@ import type { DashboardTab } from "@/components/layout/sidebar"
 
 const TAB_ROUTES: Record<
   DashboardTab,
-  "/" | "/providers" | "/usage" | "/logs" | "/keys" | "/users" | "/settings"
+  | "/"
+  | "/providers"
+  | "/combos"
+  | "/usage"
+  | "/logs"
+  | "/keys"
+  | "/users"
+  | "/settings"
 > = {
   overview: "/",
   providers: "/providers",
+  combos: "/combos",
   usage: "/usage",
   logs: "/logs",
   keys: "/keys",
@@ -25,6 +33,7 @@ const TAB_ROUTES: Record<
 
 function getTabFromPathname(pathname: string): DashboardTab {
   if (pathname.startsWith("/providers")) return "providers"
+  if (pathname.startsWith("/combos")) return "combos"
   if (pathname.startsWith("/usage")) return "usage"
   if (pathname.startsWith("/logs")) return "logs"
   if (pathname.startsWith("/keys")) return "keys"

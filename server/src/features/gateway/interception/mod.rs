@@ -21,5 +21,5 @@ pub(crate) use logging::{
     LogError, log_request, log_stream_success, stream_log_status, unresolved_provider_id,
 };
 pub(crate) use turn::{
-    MAX_INTERCEPT_DEPTH, StreamTurn, observe_usage, stream_error_payload, try_intercept,
+    MAX_INTERCEPT_DEPTH, StreamTurn, add_usage, observe_usage, stream_error_payload, try_intercept,
 };

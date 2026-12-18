@@ -146,6 +146,17 @@ async fn write_raw_candidate(path: &Path, contents: &[u8]) {
     std::fs::write(path, contents).expect("candidate file");
 }
 
+/// Copies the live database into `target` the way the export does, so the
+/// candidate carries the full current schema.
+async fn snapshot_database(source: &AppDatabase, target: &Path) {
+    let pool = source.sqlite_pool().expect("SQLite pool");
+    let escaped = target.to_string_lossy().replace('\'', "''");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("VACUUM INTO '{escaped}'")))
+        .execute(&pool)
+        .await
+        .expect("snapshot the database");
+}
+
 // ---------------------------------------------------------------------------
 // Export
 // ---------------------------------------------------------------------------
@@ -321,6 +332,118 @@ async fn import_replaces_the_database_and_is_visible_through_an_existing_router(
             .await
             .unwrap();
     assert_eq!(cleared, 0, "the imported database carries its own sessions");
+}
+
+// ---------------------------------------------------------------------------
+// Import: live custom providers
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn import_reloads_custom_providers_and_refetches_their_models() {
+    use srouter_server::features::providers::custom::{
+        NewCustomProvider, create_custom_provider, register_custom_providers,
+    };
+    use support::FakeUpstream;
+
+    let database = TestDatabase::new().unwrap();
+    seed_session(&database).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.with(|state| {
+        state.model_catalog = serde_json::json!({
+            "object": "list",
+            "data": [{ "id": "imported-model" }]
+        });
+    });
+
+    let app_database = database.connect().await.expect("connect database");
+    // The running process knows this provider; the imported file will not.
+    create_custom_provider(
+        &app_database,
+        "stale-provider",
+        &NewCustomProvider {
+            name: "Stale".to_owned(),
+            prefix: Some("stale".to_owned()),
+            protocol: "openai".to_owned(),
+            base_url: "https://8.8.8.8/v1".to_owned(),
+            api_key: Some("sk-stale".to_owned()),
+            custom_headers: Vec::new(),
+            spoof: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let security = sqlx_admin_security_state(&database).await;
+    let registry =
+        ProviderRegistry::with_database(Some(app_database.clone())).expect("provider registry");
+    register_custom_providers(&registry, &app_database)
+        .await
+        .expect("register custom providers");
+    let state = AppState::with_security(
+        database.config().expect("test configuration"),
+        registry.clone(),
+        security,
+    )
+    .with_database(app_database.clone());
+    let app = create_router(state);
+
+    // Snapshot the live file, then swap the provider set inside the copy: the
+    // import must drop the stale adapter and register the imported one.
+    let candidate = database.path().with_extension("candidate.db");
+    snapshot_database(&app_database, &candidate).await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&candidate)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("candidate pool");
+    sqlx::query("DELETE FROM providers WHERE id = 'stale-provider'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO providers \
+         (id, provider_id, name, alias, category, protocol, base_url, enabled, credentials, meta, created_at) \
+         VALUES ('imported-provider', 'imported-provider', 'Imported', 'imp', 'custom_provider', 'openai', ?, 1, ?, '{}', 0)",
+    )
+    .bind(upstream.base_url())
+    .bind(serde_json::json!({ "api_key": "sk-imported" }).to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let contents = std::fs::read(&candidate).unwrap();
+    let boundary = "database-upload";
+    let body = multipart_file_body(
+        boundary,
+        "Content-Disposition: form-data; name=\"database\"; filename=\"source.db\"",
+        &contents,
+    );
+    let response = app
+        .oneshot(multipart_request(&body, boundary))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    assert!(
+        registry.alias_of("stale-provider").is_none(),
+        "the adapter from the replaced file is gone"
+    );
+    assert_eq!(
+        registry.alias_of("imported-provider").as_deref(),
+        Some("imp"),
+        "the imported provider is live"
+    );
+    assert!(
+        registry
+            .list_models()
+            .iter()
+            .any(|model| model.id == "imp/imported-model"),
+        "the catalog is refetched from upstream on import"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -797,7 +920,7 @@ async fn import_accepts_a_v1_candidate_by_migrating_it() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 // ---------------------------------------------------------------------------

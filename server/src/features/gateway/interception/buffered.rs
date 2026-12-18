@@ -4,9 +4,9 @@
 use serde_json::Value;
 
 use crate::error::APIError;
+use crate::features::combos::target::{ModelTarget, is_fallback_eligible};
 use crate::features::gateway::RequestLogContext;
 use crate::features::gateway::interceptor::should_intercept_tool_call;
-use crate::features::providers::ResolvedModel;
 use crate::protocol::model::{ChatCompletionRequest, ChatContent, ToolCall};
 use crate::protocol::usage::{UsageBreakdown, normalize_response_usage};
 use crate::state::AppState;
@@ -18,9 +18,13 @@ use super::turn::{MAX_INTERCEPT_DEPTH, add_usage, assistant_tool_message, attach
 /// calls up to [`MAX_INTERCEPT_DEPTH`] times and re-asking with the results
 /// appended. Every upstream call and the final response are logged. Returns the
 /// final OpenAI-shaped response body unchanged from the last successful turn.
+///
+/// A combo member that fails eligibly advances the target to the next member
+/// and the same turn is retried there; only the final outcome is logged, so an
+/// intermediate attempt can never settle the API-key reservation twice.
 pub(crate) async fn run_buffered_interception(
     state: &AppState,
-    resolved: &ResolvedModel,
+    target: &mut ModelTarget,
     request: ChatCompletionRequest,
     context: &RequestLogContext,
 ) -> Result<Value, APIError> {
@@ -30,6 +34,7 @@ pub(crate) async fn run_buffered_interception(
     let mut final_response;
 
     loop {
+        let resolved = target.current().clone();
         let response = match resolved
             .adapter
             .chat_completion(&resolved.model, &current_request)
@@ -37,6 +42,9 @@ pub(crate) async fn run_buffered_interception(
         {
             Ok(response) => response,
             Err(error) => {
+                if is_fallback_eligible(&error) && target.advance() {
+                    continue;
+                }
                 log_request(
                     state,
                     context,
@@ -102,6 +110,7 @@ pub(crate) async fn run_buffered_interception(
     }
     let breakdown = normalize_response_usage(&mut final_response);
 
+    let resolved = target.current();
     log_request(
         state,
         context,

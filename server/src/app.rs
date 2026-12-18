@@ -11,6 +11,7 @@ use crate::features::catalog::{
     create_models_read_router, create_models_write_router, create_pricing_router,
     create_quota_router,
 };
+use crate::features::combos::create_combos_router;
 use crate::features::database_transfer::create_database_router;
 use crate::features::gateway::routes::create_gateway_router;
 use crate::features::logs::create_logs_router;
@@ -170,6 +171,10 @@ pub fn create_router(state: AppState) -> Router {
         create_settings_read_router().layer(from_fn_with_state(state.clone(), api_key_auth));
     let settings_mgmt_routes = create_settings_management_router()
         .layer(from_fn_with_state(state.clone(), require_admin_session));
+    // A combo decides which upstreams a model id reaches, so it is operator
+    // infrastructure and carries the admin-session guard like the providers.
+    let combos_routes =
+        create_combos_router().layer(from_fn_with_state(state.clone(), require_admin_session));
     // The system facts the settings screen prints are operator data, so they
     // carry the same guard as the database transfer routes.
     let system_routes =
@@ -213,6 +218,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(pricing_routes)
         .merge(settings_read_routes)
         .merge(settings_mgmt_routes)
+        .merge(combos_routes)
         .merge(system_routes)
         .merge(database_routes)
         .fallback(route_not_found)

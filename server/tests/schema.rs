@@ -7,12 +7,13 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use support::TestDatabase;
 
-const V3_TABLES: [&str; 11] = [
+const V3_TABLES: [&str; 12] = [
     "admin_accounts",
     "auth_sessions",
     "api_keys",
     "favorite_models",
     "fallback_rules",
+    "model_combos",
     "oauth_sessions",
     "provider_model_overrides",
     "providers",
@@ -36,8 +37,7 @@ async fn fresh_database_gets_the_complete_v3_schema() {
     let test_database = TestDatabase::new().expect("temporary database");
     let database = test_database.connect().await.expect("connect to SQLite");
     let pool = database.sqlite_pool().expect("SQLite pool").clone();
-
-    assert_eq!(user_version(&pool).await, 7, "user_version must be 7");
+    assert_eq!(user_version(&pool).await, 8, "user_version must be 8");
 
     let tables = table_names(&pool).await;
     for expected in V3_TABLES {
@@ -73,7 +73,7 @@ async fn legacy_v1_database_is_transformed_to_v3() {
     let database = test_database.connect().await.expect("migrate legacy file");
     let pool = database.sqlite_pool().expect("SQLite pool").clone();
 
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
 
     // Renamed and merged tables.
     let tables = table_names(&pool).await;
@@ -345,7 +345,7 @@ async fn legacy_database_with_missing_optional_columns_still_migrates() {
     let database = test_database.connect().await.expect("migrate drift file");
     let migrated = database.sqlite_pool().expect("SQLite pool").clone();
 
-    assert_eq!(user_version(&migrated).await, 7);
+    assert_eq!(user_version(&migrated).await, 8);
 
     // request_logs gained the columns Node's ALTERs used to add.
     let columns = table_columns(&migrated, "request_logs").await;
@@ -441,7 +441,7 @@ async fn v2_request_logs_keep_legacy_ids_when_upgraded_to_v3() {
 
     let database = test_database.connect().await.expect("upgrade v2 database");
     let pool = database.sqlite_pool().expect("SQLite pool");
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     let row = sqlx::query(
         "SELECT id, request_id, api_key_id, legacy_id, legacy_api_key_id, method, path \
          FROM request_logs WHERE legacy_id = 'log_existing'",
@@ -577,7 +577,7 @@ async fn tunnel_settings_rows_are_deleted_when_a_v3_file_reaches_v5() {
 
     let database = test_database.connect().await.expect("migrate to v5");
     let pool = database.sqlite_pool().expect("SQLite pool");
-    assert_tunnel_settings_removed(&pool, 7).await;
+    assert_tunnel_settings_removed(&pool, 8).await;
 }
 
 #[tokio::test]
@@ -625,7 +625,7 @@ async fn v5_database_migrates_to_the_current_version() {
         .await
         .expect("migrate to the current version");
     let pool = database.sqlite_pool().expect("SQLite pool");
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     let tables = table_names(&pool).await;
     assert_eq!(
         tables.len(),
@@ -702,9 +702,12 @@ async fn v6_database_drops_the_unmeasured_indexes_and_backfills_the_owner() {
         .expect("record v6");
     pool.close().await;
 
-    let database = test_database.connect().await.expect("migrate to v7");
+    let database = test_database
+        .connect()
+        .await
+        .expect("migrate to the current version");
     let pool = database.sqlite_pool().expect("SQLite pool");
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
 
     let indexes = index_names(&pool).await;
     assert!(
@@ -750,7 +753,7 @@ async fn tunnel_settings_rows_are_deleted_across_the_v1_transform() {
 
     let database = test_database.connect().await.expect("migrate legacy file");
     let pool = database.sqlite_pool().expect("SQLite pool");
-    assert_tunnel_settings_removed(&pool, 7).await;
+    assert_tunnel_settings_removed(&pool, 8).await;
 }
 
 /// The exact v1 layout observed from a Node-created database (probe dump).

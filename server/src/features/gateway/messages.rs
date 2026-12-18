@@ -18,10 +18,13 @@ use serde_json::Value;
 
 use crate::constants;
 use crate::features::api_keys::{APIPrincipal, ensure_model_allowed_any};
+use crate::features::combos::target::{
+    is_fallback_eligible, is_fallback_eligible_status, resolve_target,
+};
 use crate::features::gateway::interception::{
-    BodyError, LogError, MAX_INTERCEPT_DEPTH, StreamTurn, log_request, log_stream_success,
-    observe_usage, read_json_body, run_buffered_interception, stream_error_payload,
-    stream_log_status, try_intercept, unresolved_provider_id,
+    BodyError, LogError, MAX_INTERCEPT_DEPTH, StreamTurn, add_usage, log_request,
+    log_stream_success, observe_usage, read_json_body, run_buffered_interception,
+    stream_error_payload, stream_log_status, try_intercept, unresolved_provider_id,
 };
 use crate::features::gateway::limits::{ensure_within_context_limit, reserve_api_key_quota};
 use crate::features::gateway::token_saver::apply_to_request;
@@ -106,14 +109,15 @@ pub async fn create_message(
         );
     }
 
-    let resolved = match state.providers.resolve(&chat_request.model) {
-        Some(resolved) => resolved,
-        None => {
+    let mut target = match resolve_target(&state, &chat_request.model).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
             return anthropic_error(
                 404,
                 constants::gateway::model_not_registered(&original_model),
             );
         }
+        Err(error) => return anthropic_error(error.status(), error.message()),
     };
 
     // Resolve before reserving: an unregistered model returns without logging,
@@ -125,7 +129,7 @@ pub async fn create_message(
         };
 
     let final_response =
-        match run_buffered_interception(&state, &resolved, chat_request, &log_context).await {
+        match run_buffered_interception(&state, &mut target, chat_request, &log_context).await {
             Ok(response) => response,
             Err(error) => return anthropic_error(error.status(), error.message()),
         };
@@ -231,35 +235,63 @@ async fn run_anthropic_streaming_interception_loop(
     // period later.
     heartbeat.tick().await;
 
-    while current_depth <= MAX_INTERCEPT_DEPTH {
-        let resolved = match state.providers.resolve(&chat_request.model) {
-            Some(resolved) => resolved,
-            None => {
-                let message = constants::gateway::model_not_registered(&original_model);
-                let _ = tx
-                    .send(Ok(anthropic_error_event_bytes(
-                        anthropic_error_type(404),
-                        &message,
-                    )))
-                    .await;
-                let provider_id = unresolved_provider_id(&chat_request.model).to_owned();
-                log_request(
-                    &state,
-                    &context,
-                    &provider_id,
-                    &chat_request.model,
-                    None,
-                    404,
-                    &UsageBreakdown::default(),
-                    Some(&LogError::Stream {
-                        message: &message,
-                        code: None,
-                    }),
-                )
+    // The rotation is fixed for the whole request: re-resolving after an
+    // interception turn would advance the combo cursor again and skip members.
+    let mut target = match resolve_target(&state, &chat_request.model).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            let message = constants::gateway::model_not_registered(&original_model);
+            let _ = tx
+                .send(Ok(anthropic_error_event_bytes(
+                    anthropic_error_type(404),
+                    &message,
+                )))
                 .await;
-                return;
-            }
-        };
+            let provider_id = unresolved_provider_id(&chat_request.model).to_owned();
+            log_request(
+                &state,
+                &context,
+                &provider_id,
+                &chat_request.model,
+                None,
+                404,
+                &UsageBreakdown::default(),
+                Some(&LogError::Stream {
+                    message: &message,
+                    code: None,
+                }),
+            )
+            .await;
+            return;
+        }
+        Err(error) => {
+            let _ = tx
+                .send(Ok(anthropic_error_event_bytes(
+                    anthropic_error_type(error.status()),
+                    error.message(),
+                )))
+                .await;
+            let provider_id = unresolved_provider_id(&chat_request.model).to_owned();
+            log_request(
+                &state,
+                &context,
+                &provider_id,
+                &chat_request.model,
+                None,
+                error.status(),
+                &UsageBreakdown::default(),
+                Some(&LogError::Gateway(&error)),
+            )
+            .await;
+            return;
+        }
+    };
+
+    while current_depth <= MAX_INTERCEPT_DEPTH {
+        let resolved = target.current().clone();
+        // Usage of this attempt alone: a failed attempt is discarded instead of
+        // being billed to the request when a later member succeeds.
+        let mut attempt_usage = UsageBreakdown::default();
 
         let mut stream = match resolved
             .adapter
@@ -268,6 +300,9 @@ async fn run_anthropic_streaming_interception_loop(
         {
             Ok(stream) => stream,
             Err(error) => {
+                if is_fallback_eligible(&error) && target.advance() {
+                    continue;
+                }
                 let _ = tx
                     .send(Ok(anthropic_error_event_bytes(
                         anthropic_error_type(error.status()),
@@ -305,6 +340,7 @@ async fn run_anthropic_streaming_interception_loop(
             let bytes = tokio::select! {
                 biased;
                 _ = tx.closed() => {
+                    add_usage(&mut stream_usage, &attempt_usage);
                     log_stream_success(
                         &state,
                         &context,
@@ -317,6 +353,7 @@ async fn run_anthropic_streaming_interception_loop(
                 }
                 _ = heartbeat.tick() => {
                     if tx.send(Ok(sse::heartbeat_bytes())).await.is_err() {
+                        add_usage(&mut stream_usage, &attempt_usage);
                         log_stream_success(
                             &state,
                             &context,
@@ -336,26 +373,22 @@ async fn run_anthropic_streaming_interception_loop(
             };
 
             for json in decoder.push(&bytes) {
-                observe_usage(&json, &mut stream_usage);
+                observe_usage(&json, &mut attempt_usage);
 
                 // An in-stream failure becomes an Anthropic `error` event,
                 // after whatever partial output was already streamed (Node's
                 // controller writes the error event and closes the stream);
-                // the frame itself never reaches the translator.
-                if let Some((status, message, code)) = stream_error_payload(&json) {
-                    let _ = tx
-                        .send(Ok(anthropic_error_event_bytes(
-                            anthropic_error_type(status),
-                            &message,
-                        )))
-                        .await;
-                    stream_failure = Some((status, message, code));
+                // the frame itself never reaches the translator. The event is
+                // sent once the fallback decision below is known.
+                if let Some(failure) = stream_error_payload(&json) {
+                    stream_failure = Some(failure);
                     break 'read;
                 }
 
                 if streamed_directly {
                     for event in translator.feed_chunk(&json) {
                         if tx.send(Ok(event)).await.is_err() {
+                            add_usage(&mut stream_usage, &attempt_usage);
                             log_stream_success(
                                 &state,
                                 &context,
@@ -377,6 +410,7 @@ async fn run_anthropic_streaming_interception_loop(
                     for chunk in buffered_chunks.drain(..) {
                         for event in translator.feed_chunk(&chunk) {
                             if tx.send(Ok(event)).await.is_err() {
+                                add_usage(&mut stream_usage, &attempt_usage);
                                 log_stream_success(
                                     &state,
                                     &context,
@@ -399,6 +433,17 @@ async fn run_anthropic_streaming_interception_loop(
         // releases any reservation instead of settling it. No `message_stop`
         // follows the error event — Node closes right after it.
         if let Some((status, message, stream_code)) = stream_failure.take() {
+            // Nothing reached the client yet and the failure is the kind a
+            // combo falls back on, so the turn is retried on the next member.
+            if !streamed_directly && is_fallback_eligible_status(status) && target.advance() {
+                continue;
+            }
+            let _ = tx
+                .send(Ok(anthropic_error_event_bytes(
+                    anthropic_error_type(status),
+                    &message,
+                )))
+                .await;
             log_request(
                 &state,
                 &context,
@@ -415,6 +460,9 @@ async fn run_anthropic_streaming_interception_loop(
             .await;
             return;
         }
+
+        // The attempt is kept from here on, so its usage joins the request total.
+        add_usage(&mut stream_usage, &attempt_usage);
 
         if streamed_directly {
             for event in translator.finish() {

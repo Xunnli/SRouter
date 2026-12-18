@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::constants;
 use crate::error::APIError;
 use crate::features::api_keys::{APIPrincipal, ensure_model_allowed_any};
+use crate::features::combos::target::{is_combo_name, is_fallback_eligible, resolve_target};
 use crate::features::gateway::RequestLogContext;
 use crate::features::gateway::interception::{
     LogError, body_error_to_api_error, log_request, read_json_body,
@@ -107,8 +108,13 @@ pub async fn create_image(
 
     let has_input_image = image_request.image.is_some() || image_request.images.is_some();
 
-    // Check if the model supports image generation
-    if !is_image_generation_supported(&requested_model, has_input_image) {
+    // Check if the model supports image generation. A combo name is
+    // operator-chosen, so its members' drivers decide instead; the check still
+    // runs before resolution for a plain model, preserving its `400` over the
+    // `404` an unknown provider would answer.
+    if !is_image_generation_supported(&requested_model, has_input_image)
+        && !is_combo_name(&state, &requested_model).await?
+    {
         let reason = if has_input_image {
             constants::gateway::model_not_supported_image_edit(&requested_model)
         } else {
@@ -127,24 +133,37 @@ pub async fn create_image(
     )?;
 
     // Resolve provider
-    let resolved = match state.providers.resolve(&requested_model) {
-        Some(resolved) => resolved,
-        None => {
+    let mut target = match resolve_target(&state, &requested_model).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
             state.providers.maybe_refresh_catalogs(false).await;
-            state.providers.resolve(&requested_model).ok_or_else(|| {
-                APIError::new(
-                    404,
-                    format!("Model '{requested_model}' not found or no provider configured"),
-                )
-                .with_code(constants::ErrorCode::ModelNotFound)
-            })?
+            match resolve_target(&state, &requested_model).await {
+                Ok(Some(target)) => target,
+                Ok(None) => {
+                    return Err(APIError::new(
+                        404,
+                        format!("Model '{requested_model}' not found or no provider configured"),
+                    )
+                    .with_code(constants::ErrorCode::ModelNotFound));
+                }
+                Err(error) => return Err(error),
+            }
         }
+        Err(error) => return Err(error),
     };
 
-    let result = resolved
-        .adapter
-        .generate_image(&resolved.model, &image_request)
-        .await;
+    let (resolved, result) = loop {
+        let resolved = target.current().clone();
+        match resolved
+            .adapter
+            .generate_image(&resolved.model, &image_request)
+            .await
+        {
+            Ok(value) => break (resolved, Ok(value)),
+            Err(error) if is_fallback_eligible(&error) && target.advance() => continue,
+            Err(error) => break (resolved, Err(error)),
+        }
+    };
 
     let status_code = match &result {
         Ok(_) => 200,

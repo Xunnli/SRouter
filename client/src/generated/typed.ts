@@ -169,6 +169,30 @@ export type ChangePasswordInput = {
 	confirmation: string,
 };
 
+/**  One combo as the dashboard reads it. `models` is the rotation order. */
+export type Combo = {
+	id: string,
+	name: string,
+	models: string[],
+	created_at: number,
+};
+
+/**
+ *  Request body for create and update, as the client builds it. Derives only
+ *  `specta::Type` (like `AdminLoginInput`): the hand-written parser stays the
+ *  authority, and the derive exists so the client's body cannot drift from the
+ *  shape this same struct is parsed into.
+ */
+export type ComboInput = {
+	name?: string | null,
+	models?: string[] | null,
+};
+
+export type ComboListResponse = {
+	object: string,
+	data: Combo[],
+};
+
 /**  Fields accepted by `POST /v1/keys`, mirroring `CreateAPIKeySchema`. */
 export type CreateAPIKeyInput = {
 	name: string,
@@ -474,6 +498,12 @@ export type ProviderConnectionView = {
 export type ProviderEntry = {
 	id: string,
 	name: string,
+	/**
+	 *  The model-id prefix the provider advertises under, which is not always
+	 *  its id: `opencode_zen` serves `zen/...`. The catalog's `owned_by` and
+	 *  every model id prefix carry this value.
+	 */
+	alias: string,
 	category: string,
 	protocol: ProviderProtocol,
 	default_base_url: string,

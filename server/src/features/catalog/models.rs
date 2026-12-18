@@ -25,6 +25,7 @@ use crate::infrastructure::database::AppDatabase;
 use crate::infrastructure::database::catalog_flags::{
     disabled_provider_ids, favorite_model_ids, hidden_model_ids,
 };
+use crate::infrastructure::database::model_combos::list_combos;
 use crate::infrastructure::database::providers::{
     add_custom_model, add_favorite_model, clear_model_hidden, custom_model_ids_for_provider,
     list_custom_models, remove_custom_model, remove_favorite_model, set_model_hidden,
@@ -120,6 +121,25 @@ pub(crate) async fn merge_custom_models(
     custom
 }
 
+/// Appends the operator's model combos to a catalog list. A combo id is
+/// requestable like any model, so a client that discovers models by listing
+/// must see it. `srouter` is the owner because a combo belongs to no provider.
+pub(crate) async fn merge_combos(state: &AppState, models: &mut Vec<ModelObject>) {
+    let Some(database) = state.database.as_ref() else {
+        return;
+    };
+    let Ok(rows) = list_combos(database).await else {
+        return;
+    };
+
+    let mut seen: HashSet<String> = models.iter().map(|model| model.id.to_lowercase()).collect();
+    for row in rows {
+        if seen.insert(row.name.to_lowercase()) {
+            models.push(ModelObject::new(row.name, String::from("srouter")));
+        }
+    }
+}
+
 impl CatalogExclusions {
     /// A model is dropped when it is hidden by id, or when its provider—via the
     /// id prefix or `owned_by`—is disabled.
@@ -181,6 +201,7 @@ pub async fn list_models(
     let exclusions = catalog_exclusions(&state).await?;
     let mut listed = state.providers.list_models();
     let custom = merge_custom_models(&state, &mut listed).await;
+    merge_combos(&state, &mut listed).await;
     let data: Vec<CatalogModel> = listed
         .into_iter()
         // Drop hidden and disabled models before the allowlist runs, so the
