@@ -99,6 +99,9 @@ pub fn responses_to_chat_request(
         thinking_budget: None,
         prompt_cache_key: None,
         prompt_cache_retention: None,
+        // The caller came in on the Responses route, so a provider that can
+        // answer in kind mirrors it instead of being flattened to chat.
+        responses_api: true,
     };
     chat_request.validate()?;
 

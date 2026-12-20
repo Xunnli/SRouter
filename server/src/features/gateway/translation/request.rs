@@ -280,5 +280,8 @@ pub fn anthropic_to_openai_request(req: AnthropicMessageRequest) -> ChatCompleti
         thinking_budget: None,
         prompt_cache_key: None,
         prompt_cache_retention: None,
+        // Anthropic messages are chat-shaped; there is no Responses form of
+        // this turn to mirror upstream.
+        responses_api: false,
     }
 }

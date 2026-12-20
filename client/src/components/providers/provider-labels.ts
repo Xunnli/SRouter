@@ -24,3 +24,16 @@ export function categoryLabel(category: string) {
       return category.replaceAll("_", " ")
   }
 }
+
+/** The client a custom provider dresses as. An absent fingerprint is the
+ * plain request, not a fallback to some default client. */
+export function spoofLabel(spoof: string | null | undefined) {
+  switch (spoof) {
+    case "codex":
+      return "Codex CLI"
+    case "opencode":
+      return "OpenCode CLI"
+    default:
+      return "None"
+  }
+}

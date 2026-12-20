@@ -83,7 +83,9 @@ pub const OPENCODE_ZEN_MODELS: &[ModelDefinition] = &[
 pub const OPENCODE_ZEN_PROVIDER: ProviderMetadata = ProviderMetadata {
     id: "opencode_zen",
     name: "OpenCode Zen",
-    category: "free_tier",
+    // Sign-in is an OAuth device flow, so the dashboard files it with the other
+    // OAuth drivers rather than under free tier.
+    category: "oauth",
     protocol: ProviderProtocol::OpenAI,
     base_url: OPENCODE_ZEN_BASE_URL,
     web_url: "https://opencode.ai/zen",

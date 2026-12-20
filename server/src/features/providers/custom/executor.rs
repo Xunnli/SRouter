@@ -52,10 +52,9 @@ impl ProviderShape {
     }
 }
 
-/// The client a custom provider dresses its requests as. The headers and the
-/// body shaping change, and for `Codex` the transport follows: the Codex CLI
-/// speaks the Responses API, and an upstream that retired
-/// `/chat/completions` only answers `/responses`.
+/// The client a custom provider dresses its requests as. Only the headers and
+/// the body shaping change: the transport follows the caller's route, so a
+/// fingerprint never decides whether a turn goes to chat or Responses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientSpoof {
     None,
@@ -155,16 +154,18 @@ impl CustomProvider {
         self.pick_account(&candidates).await
     }
 
-    /// Whether this provider carries its turns over the OpenAI Responses API
-    /// instead of chat completions. Only the Codex client does, and only for
-    /// the OpenAI shape: the Anthropic shape has its own protocol.
-    fn uses_responses_transport(&self) -> bool {
-        self.spoof == ClientSpoof::Codex && self.shape == ProviderShape::OpenAI
+    /// Whether this turn carries over the OpenAI Responses API instead of chat
+    /// completions. The caller's route decides: a `POST /v1/responses` turn is
+    /// mirrored upstream, and a chat turn stays chat, whatever the fingerprint.
+    /// Only the OpenAI shape has a Responses form; the Anthropic shape has its
+    /// own protocol.
+    fn uses_responses_transport(&self, request: &ChatCompletionRequest) -> bool {
+        self.shape == ProviderShape::OpenAI && request.responses_api
     }
 
     /// The upstream chat endpoint for this protocol family.
-    fn chat_url(&self) -> String {
-        if self.uses_responses_transport() {
+    fn chat_url(&self, request: &ChatCompletionRequest) -> String {
+        if self.uses_responses_transport(request) {
             return format!("{}/responses", self.base_url());
         }
 
@@ -235,38 +236,59 @@ impl CustomProvider {
         request: &ChatCompletionRequest,
         stream: bool,
     ) -> Result<Value, APIError> {
+        // The OpenCode harness edits the chat body, so it runs on the request
+        // before either transport encodes it. That keeps one implementation of
+        // the preamble and gate tools instead of a second, drift-prone copy in
+        // the Responses shape.
+        let shaped = if self.spoof == ClientSpoof::OpenCode && self.shape == ProviderShape::OpenAI {
+            Self::harnessed_request(model, request)?
+        } else {
+            request.clone()
+        };
+
         // The Responses transport has its own body shape, built by the same
         // encoder the Codex driver uses; the chat transcript becomes `input`
         // items and the stream flag belongs to that API, not the caller's.
-        if self.uses_responses_transport() {
-            return crate::features::providers::codex::request::upstream_body(model, request);
+        if self.uses_responses_transport(request) {
+            return crate::features::providers::codex::request::upstream_body(model, &shaped);
         }
 
-        let mut body = match self.shape {
-            ProviderShape::OpenAI => self.openai_body(model, request, stream)?,
-            ProviderShape::Anthropic => anthropic_body(request, model, stream),
-        };
-
-        // The OpenCode harness is an OpenAI chat-completions shape, so it only
-        // applies to that transport.
-        if self.spoof == ClientSpoof::OpenCode && self.shape == ProviderShape::OpenAI {
-            crate::features::providers::opencode::executor::apply_harness(&mut body, model)?;
+        match self.shape {
+            ProviderShape::OpenAI => self.openai_body(model, &shaped, stream),
+            ProviderShape::Anthropic => Ok(anthropic_body(&shaped, model, stream)),
         }
+    }
 
-        Ok(body)
+    /// Applies the OpenCode harness to a chat request and returns it in the
+    /// shape the Responses encoder reads. The harness is written against the
+    /// JSON chat body, so the request round-trips through it rather than
+    /// growing a second Responses-shaped copy of the same rules.
+    fn harnessed_request(
+        model: &str,
+        request: &ChatCompletionRequest,
+    ) -> Result<ChatCompletionRequest, APIError> {
+        let mut body = serde_json::to_value(request).map_err(|error| {
+            APIError::new(500, constants::providers::could_not_build_request(&error))
+        })?;
+        crate::features::providers::opencode::executor::apply_harness(&mut body, model)?;
+        serde_json::from_value(body).map_err(|error| {
+            APIError::new(500, constants::providers::could_not_build_request(&error))
+        })
     }
 
     /// Signs one upstream request builder: `Authorization: Bearer` for OpenAI
     /// and the Anthropic header set (plus the CLI fingerprint) for Anthropic,
     /// then the spoofed client's headers, then any operator-supplied custom
-    /// headers on top.
+    /// headers on top. `accepts_event_stream` asks for SSE, which the Responses
+    /// transport answers whether or not the caller streamed.
     fn sign(
         &self,
         builder: reqwest::RequestBuilder,
         credentials: &CustomCredentials,
+        accepts_event_stream: bool,
     ) -> reqwest::RequestBuilder {
         let mut builder = builder.header("content-type", "application/json");
-        if self.uses_responses_transport() {
+        if accepts_event_stream {
             // The Responses transport answers with SSE whether or not the
             // caller asked to stream, so the header is part of the handshake.
             builder = builder.header("accept", "text/event-stream");
@@ -328,6 +350,7 @@ impl CustomProvider {
     ) -> Result<Value, APIError> {
         let candidates = self.candidates().await?;
         let body = self.request_body(model, request, false)?;
+        let responses_transport = self.uses_responses_transport(request);
         let mut last_error: Option<APIError> = None;
 
         for _ in 0..candidates.len() {
@@ -336,9 +359,10 @@ impl CustomProvider {
                 .sign(
                     self.client
                         .raw()
-                        .post(self.chat_url())
+                        .post(self.chat_url(request))
                         .timeout(self.client.request_timeout()),
                     &credentials,
+                    responses_transport,
                 )
                 .json(&body)
                 .send()
@@ -371,7 +395,7 @@ impl CustomProvider {
 
             // The Responses API answers with an SSE stream even for a buffered
             // turn, so the same frames are folded into one completion.
-            if self.uses_responses_transport() {
+            if responses_transport {
                 return Self::fold_responses_stream(response.bytes_stream(), model, request).await;
             }
 
@@ -402,12 +426,17 @@ impl CustomProvider {
     ) -> Result<ProviderStream, APIError> {
         let candidates = self.candidates().await?;
         let body = self.request_body(model, request, true)?;
+        let responses_transport = self.uses_responses_transport(request);
         let mut last_error: Option<APIError> = None;
 
         for _ in 0..candidates.len() {
             let credentials = self.pick_account(&candidates).await?;
             let response = self
-                .sign(self.client.raw().post(self.chat_url()), &credentials)
+                .sign(
+                    self.client.raw().post(self.chat_url(request)),
+                    &credentials,
+                    responses_transport,
+                )
                 .json(&body)
                 .send()
                 .await
@@ -439,7 +468,7 @@ impl CustomProvider {
 
             // The Responses API streams its own event vocabulary; the Codex
             // translator folds it back into chat-completion chunks.
-            if self.uses_responses_transport() {
+            if responses_transport {
                 return Ok(
                     crate::features::providers::codex::translate::translate_stream(
                         response.bytes_stream(),
@@ -507,6 +536,7 @@ impl CustomProvider {
                     .get(self.models_url())
                     .timeout(self.client.request_timeout()),
                 credentials,
+                false,
             )
             .send()
             .await
@@ -556,6 +586,7 @@ impl CustomProvider {
                     .post(&url)
                     .timeout(self.client.request_timeout()),
                 &credentials,
+                false,
             )
             .json(&body)
             .send()
@@ -686,6 +717,14 @@ mod tests {
         .expect("request must deserialize")
     }
 
+    /// The same turn as it arrives through `POST /v1/responses`, which the
+    /// facade marks on the translated chat request.
+    fn responses_request() -> ChatCompletionRequest {
+        let mut request = request();
+        request.responses_api = true;
+        request
+    }
+
     /// The signed headers, read off the built request so nothing is sent.
     fn signed_headers(spoof: Option<&str>) -> reqwest::header::HeaderMap {
         let provider = CustomProvider::new(row("openai", spoof), None).expect("custom provider");
@@ -693,6 +732,7 @@ mod tests {
             .sign(
                 provider.client.raw().get("https://example.test/v1/models"),
                 &CustomCredentials::default(),
+                false,
             )
             .build()
             .expect("request must build")
@@ -747,7 +787,77 @@ mod tests {
     }
 
     #[test]
-    fn the_opencode_spoof_wraps_an_openai_body_in_the_harness() {
+    fn a_chat_request_keeps_the_chat_transport_for_every_fingerprint() {
+        for spoof in [None, Some("codex"), Some("opencode")] {
+            let provider = CustomProvider::new(row("openai", spoof), None).expect("provider");
+
+            assert_eq!(
+                provider.chat_url(&request()),
+                "https://example.test/v1/chat/completions",
+                "spoof {spoof:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_responses_request_uses_the_responses_transport_for_every_fingerprint() {
+        for spoof in [None, Some("codex"), Some("opencode")] {
+            let provider = CustomProvider::new(row("openai", spoof), None).expect("provider");
+
+            // The caller chose the Responses API, so the upstream endpoint
+            // mirrors it and an upstream that retired `/chat/completions`
+            // stays reachable.
+            assert_eq!(
+                provider.chat_url(&responses_request()),
+                "https://example.test/v1/responses",
+                "spoof {spoof:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_anthropic_shape_ignores_the_responses_route() {
+        let provider = CustomProvider::new(row("anthropic", None), None).expect("provider");
+
+        assert_eq!(
+            provider.chat_url(&responses_request()),
+            "https://example.test/v1/messages"
+        );
+    }
+
+    #[test]
+    fn a_responses_request_is_encoded_for_the_responses_api() {
+        let provider = CustomProvider::new(row("openai", None), None).expect("provider");
+        let body = provider
+            .request_body("sp-model", &responses_request(), false)
+            .expect("body");
+
+        assert!(body.get("messages").is_none(), "no chat transcript");
+        let input = body["input"].as_array().expect("input items");
+        assert_eq!(input[0]["type"], "message");
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"][0]["type"], "input_text");
+        assert_eq!(input[0]["content"][0]["text"], "Say ok");
+        // The Responses transport always streams and stores nothing; the
+        // buffered path folds the same stream.
+        assert_eq!(body["stream"], json!(true));
+        assert_eq!(body["store"], json!(false));
+    }
+
+    #[test]
+    fn a_chat_request_keeps_the_chat_body() {
+        let provider = CustomProvider::new(row("openai", Some("codex")), None).expect("provider");
+        let body = provider
+            .request_body("sp-model", &request(), false)
+            .expect("body");
+
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"], "Say ok");
+        assert!(body.get("input").is_none());
+    }
+
+    #[test]
+    fn the_opencode_spoof_wraps_a_chat_body_in_the_harness() {
         let provider =
             CustomProvider::new(row("openai", Some("opencode")), None).expect("provider");
         let body = provider
@@ -771,42 +881,29 @@ mod tests {
     }
 
     #[test]
-    fn the_codex_spoof_switches_an_openai_provider_to_the_responses_api() {
-        let provider = CustomProvider::new(row("openai", Some("codex")), None).expect("provider");
-
-        // The Codex CLI speaks the Responses API, so the spoof carries that
-        // transport; an upstream that retired `/chat/completions` only answers
-        // this path.
-        assert_eq!(provider.chat_url(), "https://example.test/v1/responses");
-    }
-
-    #[test]
-    fn a_plain_openai_provider_keeps_the_chat_transport() {
-        let provider = CustomProvider::new(row("openai", None), None).expect("provider");
-
-        assert_eq!(
-            provider.chat_url(),
-            "https://example.test/v1/chat/completions"
-        );
-    }
-
-    #[test]
-    fn the_codex_spoof_builds_a_responses_body() {
-        let provider = CustomProvider::new(row("openai", Some("codex")), None).expect("provider");
+    fn the_opencode_spoof_wraps_a_responses_body_in_the_harness() {
+        let provider =
+            CustomProvider::new(row("openai", Some("opencode")), None).expect("provider");
         let body = provider
-            .request_body("sp-model", &request(), false)
+            .request_body("sp-model", &responses_request(), false)
             .expect("body");
 
-        assert!(body.get("messages").is_none(), "no chat transcript");
+        // The harness is applied to the chat body before it is encoded, so the
+        // Responses body carries the same preamble and gate tools.
         let input = body["input"].as_array().expect("input items");
-        assert_eq!(input[0]["type"], "message");
-        assert_eq!(input[0]["role"], "user");
-        assert_eq!(input[0]["content"][0]["type"], "input_text");
-        assert_eq!(input[0]["content"][0]["text"], "Say ok");
-        // The Responses transport always streams and stores nothing; the
-        // buffered path folds the same stream.
-        assert_eq!(body["stream"], json!(true));
-        assert_eq!(body["store"], json!(false));
+        assert_eq!(input[0]["role"], "developer");
+        assert!(
+            input[0]["content"][0]["text"]
+                .as_str()
+                .expect("a system preamble")
+                .starts_with("You are an AI agent running in OpenCode")
+        );
+        let tools = body["tools"].as_array().expect("the gate tool set");
+        assert!(
+            tools.iter().any(|tool| tool["name"] == "read")
+                && tools.iter().any(|tool| tool["name"] == "shell"),
+            "the gate tools the free tier inspects must be present"
+        );
     }
 
     #[test]
@@ -815,10 +912,13 @@ mod tests {
             CustomProvider::new(row("anthropic", Some("codex")), None).expect("provider");
 
         // The Responses transport belongs to the OpenAI shape, so an Anthropic
-        // provider keeps its own endpoint and layout.
-        assert_eq!(provider.chat_url(), "https://example.test/v1/messages");
+        // provider keeps its own endpoint and layout even on that route.
+        assert_eq!(
+            provider.chat_url(&responses_request()),
+            "https://example.test/v1/messages"
+        );
         let body = provider
-            .request_body("sp-model", &request(), false)
+            .request_body("sp-model", &responses_request(), false)
             .expect("body");
 
         assert!(body.get("input").is_none());
@@ -831,7 +931,7 @@ mod tests {
             CustomProvider::new(row("anthropic", Some("opencode")), None).expect("provider");
         assert_eq!(provider.shape, ProviderShape::Anthropic);
         let body = provider
-            .request_body("sp-model", &request(), false)
+            .request_body("sp-model", &responses_request(), false)
             .expect("body");
 
         // The harness is an OpenAI chat-completions shape, so the Anthropic

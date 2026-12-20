@@ -82,10 +82,9 @@ const PROTOCOLS = [
 ] satisfies { value: ProviderProtocol; label: ReactNode }[]
 
 /**
- * The client fingerprints the gateway can dress a custom provider as. The
- * transport stays the chosen protocol; only the headers and body shaping change,
- * so an upstream that gates on the official client sees one. `none` sends the
- * plain request.
+ * The client fingerprints the gateway can dress a custom provider as. Only the
+ * headers and body shaping change; the upstream transport mirrors the endpoint
+ * the caller used. `none` sends the plain request.
  */
 const SPOOFS = [
   {

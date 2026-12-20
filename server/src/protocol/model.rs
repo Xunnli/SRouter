@@ -420,6 +420,11 @@ pub struct ChatCompletionRequest {
     pub prompt_cache_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_retention: Option<String>,
+    /// The caller spoke the Responses API (`POST /v1/responses`), so a driver
+    /// that can speak either upstream protocol mirrors it. Routing state only:
+    /// skipped by serde, so it never becomes part of a wire body.
+    #[serde(skip)]
+    pub responses_api: bool,
 }
 
 impl ChatCompletionRequest {

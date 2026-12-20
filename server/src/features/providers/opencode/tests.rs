@@ -15,7 +15,7 @@ use crate::protocol::model::ChatCompletionRequest;
 fn opencode_zen_metadata_matches_the_node_api_provider() {
     assert_eq!(OPENCODE_ZEN_PROVIDER.id, "opencode_zen");
     assert_eq!(OPENCODE_ZEN_PROVIDER.name, "OpenCode Zen");
-    assert_eq!(OPENCODE_ZEN_PROVIDER.category, "free_tier");
+    assert_eq!(OPENCODE_ZEN_PROVIDER.category, "oauth");
     assert_eq!(OPENCODE_ZEN_PROVIDER.protocol, ProviderProtocol::OpenAI);
     assert_eq!(OPENCODE_ZEN_PROVIDER.alias, "zen");
     assert_eq!(OPENCODE_ZEN_PROVIDER.base_url, OPENCODE_ZEN_BASE_URL);

@@ -26,6 +26,11 @@ pub struct ProviderEntry {
     pub requires_oauth: bool,
     pub supports_custom_url: bool,
     pub enabled: bool,
+    /// The client fingerprint the driver dresses as, when one was chosen. Only
+    /// a custom provider can have one; a built-in driver has its own identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub spoof: Option<String>,
     /// Whether requests rotate across this provider's accounts.
     pub round_robin: bool,
     /// Whether the driver can rotate at all. A provider without it renders no
@@ -58,6 +63,7 @@ impl ProviderEntry {
             requires_oauth: metadata.requires_oauth,
             supports_custom_url: metadata.supports_custom_url,
             enabled,
+            spoof: None,
             round_robin: true,
             round_robin_supported: false,
             status: ProviderStatus::new(metadata.status_message, connected_count),
@@ -81,6 +87,7 @@ impl ProviderEntry {
             requires_api_key: true,
             requires_oauth: false,
             supports_custom_url: true,
+            spoof: row.spoof.clone(),
             enabled: row.enabled,
             round_robin: true,
             // A runtime driver has no rotator: one connection is all it serves.
