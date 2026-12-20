@@ -1,7 +1,9 @@
-//! A custom provider spoofing the Codex CLI carries its turns over the OpenAI
-//! Responses API. These tests stand a fake `/v1/responses` upstream in front of
-//! the driver and drive the gateway routes, so the transport switch is proven on
-//! the real path rather than on the body builder alone.
+//! A custom provider mirrors the caller's API upstream: a `POST /v1/responses`
+//! turn reaches the upstream `/responses` endpoint, and a chat turn stays on
+//! `/chat/completions`, whatever the client fingerprint. These tests stand a
+//! fake upstream serving both paths in front of the driver and drive the
+//! gateway routes, so the mirroring is proven on the real path rather than on
+//! the body builder alone.
 
 mod support;
 
@@ -22,34 +24,45 @@ use srouter_server::infrastructure::database::providers::CustomProviderRow;
 use support::{TestDatabase, with_loopback_client};
 use tower::ServiceExt;
 
-type SharedBodies = Arc<Mutex<Vec<serde_json::Value>>>;
+/// The path and body of every upstream call, in order.
+type SharedCalls = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
 
-/// A loopback stand-in for a Responses-only upstream: `/chat/completions` is
-/// refused the way the retired endpoint is, and `/responses` answers one small
-/// SSE turn.
-async fn responses_upstream() -> (String, SharedBodies) {
-    let bodies: SharedBodies = Arc::new(Mutex::new(Vec::new()));
-    let state = bodies.clone();
+/// A loopback stand-in for an OpenAI-compatible upstream that serves both APIs
+/// and records which endpoint each call reached.
+async fn upstream() -> (String, SharedCalls) {
+    let calls: SharedCalls = Arc::new(Mutex::new(Vec::new()));
+    let chat_calls = calls.clone();
+    let responses_calls = calls.clone();
 
     let router = Router::new()
         .route(
             "/v1/chat/completions",
-            post(|| async {
-                Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        r#"{"error":{"code":"chat_completions_disabled","message":"use /v1/responses"}}"#,
-                    ))
-                    .expect("refusal response")
+            post(move |body: axum::Json<serde_json::Value>| {
+                let calls = chat_calls.clone();
+                async move {
+                    calls
+                        .lock()
+                        .expect("recorded calls")
+                        .push(("/v1/chat/completions".to_owned(), body.0));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            r#"{"id":"chatcmpl_1","object":"chat.completion","created":0,"model":"gpt-6.1-sol","choices":[{"index":0,"message":{"role":"assistant","content":"PONG"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#,
+                        ))
+                        .expect("chat completion response")
+                }
             }),
         )
         .route(
             "/v1/responses",
             post(move |body: axum::Json<serde_json::Value>| {
-                let state = state.clone();
+                let calls = responses_calls.clone();
                 async move {
-                    state.lock().expect("recorded bodies").push(body.0);
+                    calls
+                        .lock()
+                        .expect("recorded calls")
+                        .push(("/v1/responses".to_owned(), body.0));
                     Response::builder()
                         .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, "text/event-stream")
@@ -80,13 +93,13 @@ async fn responses_upstream() -> (String, SharedBodies) {
         let _ = axum::serve(listener, router).await;
     });
 
-    (format!("http://{address}/v1"), bodies)
+    (format!("http://{address}/v1"), calls)
 }
 
-/// A gateway whose `xingci` provider is a custom OpenAI row spoofing Codex,
-/// pointed at a fake Responses-only upstream.
-async fn app(database: &TestDatabase) -> (Router, SharedBodies) {
-    let (base_url, bodies) = responses_upstream().await;
+/// A gateway whose `xingci` provider is a custom OpenAI row dressing as
+/// `spoof`, pointed at the fake upstream.
+async fn app(database: &TestDatabase, spoof: &str) -> (Router, SharedCalls) {
+    let (base_url, calls) = upstream().await;
     let connection = database.connect().await.expect("connect");
 
     let row = CustomProviderRow {
@@ -97,7 +110,7 @@ async fn app(database: &TestDatabase) -> (Router, SharedBodies) {
         protocol: "openai".to_owned(),
         base_url,
         enabled: true,
-        spoof: Some("codex".to_owned()),
+        spoof: Some(spoof.to_owned()),
     };
     let providers = ProviderRegistry::new();
     providers
@@ -110,7 +123,7 @@ async fn app(database: &TestDatabase) -> (Router, SharedBodies) {
     )
     .with_database(connection);
 
-    (create_router(state), bodies)
+    (create_router(state), calls)
 }
 
 fn request(uri: &str, body: serde_json::Value) -> Request<Body> {
@@ -130,76 +143,9 @@ async fn json_body(response: Response) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn a_chat_request_reaches_a_responses_only_upstream() {
+async fn a_responses_turn_reaches_the_responses_endpoint() {
     let database = TestDatabase::new().unwrap();
-    let (app, bodies) = app(&database).await;
-
-    let response = app
-        .oneshot(request(
-            "/v1/chat/completions",
-            serde_json::json!({
-                "model": "xingci/gpt-6.1-sol",
-                "messages": [{ "role": "user", "content": "Say PONG" }]
-            }),
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = json_body(response).await;
-    // The Responses events were folded back into the chat contract.
-    assert_eq!(body["object"], "chat.completion");
-    assert_eq!(body["choices"][0]["message"]["content"], "PONG");
-    assert_eq!(body["choices"][0]["finish_reason"], "stop");
-    assert_eq!(body["usage"]["prompt_tokens"], 11);
-    assert_eq!(body["usage"]["completion_tokens"], 2);
-
-    // And upstream saw the Responses body, not a chat transcript.
-    let recorded = bodies.lock().expect("recorded bodies");
-    assert_eq!(recorded.len(), 1, "one upstream call");
-    assert!(recorded[0].get("messages").is_none(), "no chat transcript");
-    let input = recorded[0]["input"].as_array().expect("input items");
-    let user = input
-        .iter()
-        .find(|item| item["role"] == "user")
-        .expect("the user turn");
-    assert_eq!(user["content"][0]["type"], "input_text");
-    assert_eq!(user["content"][0]["text"], "Say PONG");
-}
-
-#[tokio::test]
-async fn a_streamed_chat_request_is_translated_back_to_chunks() {
-    let database = TestDatabase::new().unwrap();
-    let (app, _bodies) = app(&database).await;
-
-    let response = app
-        .oneshot(request(
-            "/v1/chat/completions",
-            serde_json::json!({
-                "model": "xingci/gpt-6.1-sol",
-                "stream": true,
-                "messages": [{ "role": "user", "content": "Say PONG" }]
-            }),
-        ))
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-
-    assert!(
-        text.contains("\"object\":\"chat.completion.chunk\""),
-        "{text}"
-    );
-    assert!(text.contains("\"content\":\"PONG\""), "{text}");
-    assert!(text.contains("data: [DONE]"), "{text}");
-}
-
-#[tokio::test]
-async fn the_responses_route_also_works_through_the_codex_transport() {
-    let database = TestDatabase::new().unwrap();
-    let (app, _bodies) = app(&database).await;
+    let (app, calls) = app(&database, "codex").await;
 
     let response = app
         .oneshot(request(
@@ -214,16 +160,67 @@ async fn the_responses_route_also_works_through_the_codex_transport() {
     assert_eq!(body["object"], "response");
     assert_eq!(body["status"], "completed");
     assert_eq!(body["output"][0]["content"][0]["text"], "PONG");
+
+    // The caller's route decided the upstream endpoint, and the body is the
+    // Responses encoding of the same turn.
+    let calls = calls.lock().expect("recorded calls");
+    assert_eq!(calls.len(), 1, "one upstream call");
+    assert_eq!(calls[0].0, "/v1/responses");
+    assert!(calls[0].1.get("messages").is_none(), "no chat transcript");
+    let input = calls[0].1["input"].as_array().expect("input items");
+    let user = input
+        .iter()
+        .find(|item| item["role"] == "user")
+        .expect("the user turn");
+    assert_eq!(user["content"][0]["type"], "input_text");
+    assert_eq!(user["content"][0]["text"], "Say PONG");
 }
 
 #[tokio::test]
-async fn the_transport_headers_ask_for_the_event_stream() {
+async fn the_opencode_fingerprint_keeps_the_harness_on_a_responses_turn() {
     let database = TestDatabase::new().unwrap();
-    let (app, _bodies) = app(&database).await;
+    let (app, calls) = app(&database, "opencode").await;
 
-    // A refusal that names the disabled endpoint proves the request went to
-    // `/responses` instead of `/chat/completions`; the fake only refuses the
-    // latter, so reaching it would surface `chat_completions_disabled`.
+    let response = app
+        .oneshot(request(
+            "/v1/responses",
+            serde_json::json!({ "model": "xingci/gpt-6.1-sol", "input": "Say PONG" }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["object"], "response");
+    assert_eq!(body["output"][0]["content"][0]["text"], "PONG");
+
+    // The reported bug: this turn used to be refused by an upstream that had
+    // retired `/chat/completions`. It now lands on `/responses` with the
+    // OpenCode harness carried over into the Responses shape.
+    let calls = calls.lock().expect("recorded calls");
+    assert_eq!(calls.len(), 1, "one upstream call");
+    assert_eq!(calls[0].0, "/v1/responses");
+    let input = calls[0].1["input"].as_array().expect("input items");
+    assert!(
+        input.iter().any(|item| {
+            item["role"] == "developer"
+                && item["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("You are an AI agent running in OpenCode"))
+        }),
+        "the harness preamble must ride on the Responses body: {}",
+        calls[0].1
+    );
+    let tools = calls[0].1["tools"].as_array().expect("gate tools");
+    assert!(tools.iter().any(|tool| tool["name"] == "read"));
+    assert!(tools.iter().any(|tool| tool["name"] == "shell"));
+}
+
+#[tokio::test]
+async fn a_chat_turn_stays_on_the_chat_endpoint() {
+    let database = TestDatabase::new().unwrap();
+    let (app, calls) = app(&database, "codex").await;
+
     let response = app
         .oneshot(request(
             "/v1/chat/completions",
@@ -237,8 +234,43 @@ async fn the_transport_headers_ask_for_the_event_stream() {
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
+    assert_eq!(body["object"], "chat.completion");
+    assert_eq!(body["choices"][0]["message"]["content"], "PONG");
+
+    let calls = calls.lock().expect("recorded calls");
+    assert_eq!(calls.len(), 1, "one upstream call");
+    assert_eq!(calls[0].0, "/v1/chat/completions");
+    let messages = calls[0].1["messages"].as_array().expect("messages");
     assert!(
-        body.get("error").is_none(),
-        "the disabled chat endpoint must not be reached: {body}"
+        messages.iter().any(|message| message["role"] == "user"),
+        "the user turn stays a chat message: {}",
+        calls[0].1
     );
+    assert!(calls[0].1.get("input").is_none(), "no Responses items");
+}
+
+#[tokio::test]
+async fn a_streamed_responses_turn_is_rebuilt_as_events() {
+    let database = TestDatabase::new().unwrap();
+    let (app, _calls) = app(&database, "codex").await;
+
+    let response = app
+        .oneshot(request(
+            "/v1/responses",
+            serde_json::json!({
+                "model": "xingci/gpt-6.1-sol",
+                "stream": true,
+                "input": "Say PONG"
+            }),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+
+    assert!(text.contains("response.output_text.delta"), "{text}");
+    assert!(text.contains("PONG"), "{text}");
+    assert!(text.contains("response.completed"), "{text}");
 }

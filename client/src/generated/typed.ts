@@ -511,6 +511,11 @@ export type ProviderEntry = {
 	requires_oauth: boolean,
 	supports_custom_url: boolean,
 	enabled: boolean,
+	/**
+	 *  The client fingerprint the driver dresses as, when one was chosen. Only
+	 *  a custom provider can have one; a built-in driver has its own identity.
+	 */
+	spoof?: string | null,
 	/**  Whether requests rotate across this provider's accounts. */
 	round_robin: boolean,
 	/**

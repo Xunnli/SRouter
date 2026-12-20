@@ -186,7 +186,7 @@ async fn providers_list_returns_the_seeded_entry() {
     let entry = &body["data"][0];
     assert_eq!(entry["id"], "opencode_zen");
     assert_eq!(entry["name"], "OpenCode Zen");
-    assert_eq!(entry["category"], "free_tier");
+    assert_eq!(entry["category"], "oauth");
     assert_eq!(entry["protocol"], "openai");
     assert_eq!(
         entry["default_base_url"],
@@ -234,16 +234,19 @@ async fn catalog_groups_the_seeded_entries_by_category() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
     assert_eq!(body["total"], 10);
-    assert_eq!(body["categories"]["free_tier"][0]["id"], "opencode_zen");
-    assert_eq!(
-        body["categories"]["free_tier"][0]["enabled"],
-        serde_json::json!(true)
-    );
-    assert_eq!(body["categories"]["oauth"][0]["id"], "qoder");
+    // OpenCode Zen signs in over OAuth, so it heads the oauth group and the
+    // free_tier group is empty.
+    assert_eq!(body["categories"]["oauth"][0]["id"], "opencode_zen");
     assert_eq!(
         body["categories"]["oauth"][0]["enabled"],
         serde_json::json!(true)
     );
+    assert_eq!(body["categories"]["oauth"][1]["id"], "qoder");
+    assert_eq!(
+        body["categories"]["oauth"][1]["enabled"],
+        serde_json::json!(true)
+    );
+    assert_eq!(body["categories"]["free_tier"], serde_json::json!([]));
     assert_eq!(body["categories"]["api_key"][0]["id"], "grok-web");
     assert_eq!(
         body["categories"]["custom_provider"],
@@ -269,10 +272,11 @@ async fn catalog_serves_the_seed_without_a_database() {
     let body = json_body(response).await;
     assert_eq!(body["total"], 10);
     assert_eq!(
-        body["categories"]["free_tier"][0]["enabled"],
+        body["categories"]["oauth"][0]["enabled"],
         serde_json::json!(true)
     );
-    assert_eq!(body["categories"]["oauth"][0]["id"], "qoder");
+    assert_eq!(body["categories"]["oauth"][0]["id"], "opencode_zen");
+    assert_eq!(body["categories"]["free_tier"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -1451,8 +1455,14 @@ async fn the_round_robin_toggle_persists_the_flag_and_echoes_it() {
             .unwrap(),
     )
     .await;
+    let qoder = catalog["categories"]["oauth"]
+        .as_array()
+        .expect("oauth group")
+        .iter()
+        .find(|entry| entry["id"] == "qoder")
+        .expect("qoder entry");
     assert_eq!(
-        catalog["categories"]["oauth"][0]["round_robin"],
+        qoder["round_robin"],
         serde_json::json!(false),
         "the catalog payload carries the flag too"
     );

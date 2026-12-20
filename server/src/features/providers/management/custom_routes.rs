@@ -461,8 +461,8 @@ fn is_provider_protocol(protocol: &str) -> bool {
     )
 }
 
-/// The client fingerprints a custom provider can dress as. The transport stays
-/// the chosen protocol; only the headers and body shaping change.
+/// The client fingerprints a custom provider can dress as. Only the headers
+/// and the body shaping change; the transport mirrors the caller's route.
 fn is_provider_spoof(spoof: &str) -> bool {
     matches!(spoof.trim().to_lowercase().as_str(), "codex" | "opencode")
 }

@@ -31,6 +31,7 @@ import { ProviderLogo } from "@/components/providers/provider-logo"
 import {
   categoryLabel,
   PROTOCOL_LABELS,
+  spoofLabel,
 } from "@/components/providers/provider-labels"
 
 export const Route = createFileRoute("/_authenticated/providers/")({
@@ -94,23 +95,26 @@ function ProvidersListPage() {
   const {
     query: search,
     setQuery: setSearch,
-    hasQuery,
     filteredItems: searchedProviders,
     fieldProps: searchFieldProps,
   } = useSearch(providers, {
     keys: SEARCH_KEYS,
   })
+  // "All" is the working set, so a driver switched off is out of it: it still
+  // shows under its own category, where an operator goes to re-enable it.
   const normalizedSearch = search.trim().toLowerCase()
-  const filteredProviders = searchedProviders.filter(
-    (provider) =>
-      selectedCategory === "all" || provider.category === selectedCategory
+  const filteredProviders = searchedProviders.filter((provider) =>
+    selectedCategory === "all"
+      ? provider.enabled
+      : provider.category === selectedCategory
   )
+  const hasAnyProvider = providers.length > 0
   // A category is a facet, so the chips read as a filter, not as a view switch:
   // they narrow the list below and the count rides in the label.
   const categoryOptions = CATEGORIES.map((category) => {
     const count = data
       ? category.id === "all"
-        ? searchedProviders.length
+        ? searchedProviders.filter((provider) => provider.enabled).length
         : searchedProviders.filter(
             (provider) => provider.category === category.id
           ).length
@@ -120,7 +124,6 @@ function ProvidersListPage() {
       label: count === null ? category.label : `${category.label} ${count}`,
     }
   })
-  const filtersActive = hasQuery || selectedCategory !== "all"
   const rows: ProviderRow[] = filteredProviders.map((provider) => ({
     ...provider,
     connected_count: provider.status.connected_count,
@@ -220,6 +223,16 @@ function ProvidersListPage() {
       render: (_value, row) => (
         <span className="text-xs text-muted-foreground">
           {PROTOCOL_LABELS[row.protocol]}
+        </span>
+      ),
+    },
+    {
+      key: "spoof",
+      label: "Fingerprint",
+      width: 120,
+      render: (_value, row) => (
+        <span className="text-xs text-muted-foreground">
+          {row.spoof ? spoofLabel(row.spoof) : "–"}
         </span>
       ),
     },
@@ -377,14 +390,14 @@ function ProvidersListPage() {
       {!isLoading && data && filteredProviders.length === 0 && (
         <EmptyState
           label="Provider results"
-          title={filtersActive ? "No matching providers" : "No providers yet"}
+          title={hasAnyProvider ? "No matching providers" : "No providers yet"}
           description={
-            filtersActive
-              ? "Try another search or clear the category filter."
+            hasAnyProvider
+              ? "Try another search, or choose a category to include disabled drivers."
               : "Add a custom endpoint to route requests through your own model service."
           }
           action={
-            filtersActive ? (
+            hasAnyProvider ? (
               <Button variant="secondary" size="md" onClick={resetFilters}>
                 Clear filters
               </Button>
